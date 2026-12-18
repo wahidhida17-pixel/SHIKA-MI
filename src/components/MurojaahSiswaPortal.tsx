@@ -187,7 +187,10 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
         };
       }
 
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const now = new Date();
+      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+        now.getDate()
+      ).padStart(2, '0')}`;
       const systemActor = {
         id: 'portal_siswa',
         uid: 'portal_siswa',
@@ -216,22 +219,31 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
         systemActor
       );
 
+      let audioWarning = '';
       if (audioBlob) {
-        const audioMeta = await uploadPrivateAudio(
-          laporanId,
-          audioBlob,
-          audioDuration,
-          audioMime || 'audio/webm'
-        );
-        await attachAudioToLaporanRumah(laporanId, audioMeta);
+        try {
+          const audioMeta = await uploadPrivateAudio(
+            laporanId,
+            audioBlob,
+            audioDuration,
+            audioMime || 'audio/webm'
+          );
+          await attachAudioToLaporanRumah(laporanId, audioMeta);
+        } catch (audioErr) {
+          audioWarning = formatAppError(audioErr, 'Rekaman suara gagal dilampirkan.');
+        }
       }
 
       setSuccessMsg(
-        `Alhamdulillah, laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
+        audioWarning
+          ? `Laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil disimpan, namun rekaman suara belum tersimpan (${audioWarning}).`
+          : `Alhamdulillah, laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
       );
       setNamaSiswaInput('');
       setCatatanSiswa('');
       setAudioBlob(null);
+      setAudioDuration(0);
+      setAudioMime('');
     } catch (err) {
       setError(formatAppError(err, 'Gagal mengirim laporan murojaah. Silakan coba lagi.'));
     } finally {
