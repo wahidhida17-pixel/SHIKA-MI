@@ -50,22 +50,22 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   const [audioMime, setAudioMime] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const [manualNameMode, setManualNameMode] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      fetchKelasList(user),
-      fetchSiswaList(
-        user || {
-          role: 'ADMIN',
-          id: 'system',
-          uid: 'system',
-          email: 'system@sikhami.local',
-          nama_lengkap: 'System',
-          aktif: true,
-          guru_id: null,
-          siswa_id: null,
-        }
-      ),
+      fetchKelasList(isModal ? user : undefined),
+      fetchSiswaList({
+        role: 'ADMIN',
+        id: 'system',
+        uid: 'system',
+        email: 'system@sikhami.local',
+        nama_lengkap: 'System',
+        aktif: true,
+        guru_id: null,
+        siswa_id: null,
+      }),
       fetchMasterHafalanList(),
     ])
       .then(([kData, sData, mData]) => {
@@ -78,7 +78,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
             if (matched.length > 0) activeKelases = matched;
           }
           setKelases(activeKelases);
-          setSiswas(sData);
+          setSiswas(sData.filter((s) => s.aktif !== false));
           setMasters(mData);
           if (qKelasId && activeKelases.some((k) => k.id === qKelasId)) {
             setKelasIdInput(qKelasId);
@@ -312,10 +312,24 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Nama Lengkap Siswa <span className="text-red-600">*</span>
-                    </label>
-                    {filteredSiswas.length > 0 ? (
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Nama Lengkap Siswa <span className="text-red-600">*</span>
+                      </label>
+                      {filteredSiswas.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualNameMode((v) => !v);
+                            setNamaSiswaInput('');
+                          }}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          {manualNameMode ? 'Pilih dari daftar' : 'Ketik manual'}
+                        </button>
+                      )}
+                    </div>
+                    {filteredSiswas.length > 0 && !manualNameMode ? (
                       <select
                         required
                         value={namaSiswaInput}

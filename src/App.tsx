@@ -24,6 +24,7 @@ import { LaporanView } from './components/LaporanView';
 import { KelasGuruView } from './components/KelasGuruView';
 import { LogsView, PengaturanView } from './components/AdminExtrasView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MurojaahSiswaPortal } from './components/MurojaahSiswaPortal';
 import { LogOut, ShieldAlert } from 'lucide-react';
 
 const THEME_MAP: Record<string, { primary: string; hover: string }> = {
@@ -35,6 +36,13 @@ const THEME_MAP: Record<string, { primary: string; hover: string }> = {
 };
 
 export default function App() {
+  const initialSearchParams = new URLSearchParams(window.location.search);
+  const [isStudentPortal, setIsStudentPortal] = useState(
+    () => initialSearchParams.get('portal') === 'siswa'
+  );
+  const [portalKelasId, setPortalKelasId] = useState(
+    () => initialSearchParams.get('kelas_id') || ''
+  );
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -166,7 +174,7 @@ export default function App() {
     );
   }
 
-  if (!authStatus || !authReady) {
+  if (!authStatus || (!isStudentPortal && !authReady)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
         <p className="text-sm font-medium text-slate-600">Memuat SIKHA MI...</p>
@@ -174,12 +182,34 @@ export default function App() {
     );
   }
 
-
+  if (isStudentPortal) {
+    return (
+      <>
+        <MurojaahSiswaPortal
+          authStatus={authStatus}
+          initialKelasId={portalKelasId || undefined}
+          onBackToLogin={() => {
+            window.history.replaceState({}, '', window.location.pathname);
+            setPortalKelasId('');
+            setIsStudentPortal(false);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   if (!user) {
     return (
       <>
-        <AuthScreen authStatus={authStatus} />
+        <AuthScreen
+          authStatus={authStatus}
+          onOpenStudentPortal={() => {
+            window.history.replaceState({}, '', `${window.location.pathname}?portal=siswa`);
+            setPortalKelasId('');
+            setIsStudentPortal(true);
+          }}
+        />
         <OfflineIndicator />
       </>
     );
