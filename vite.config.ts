@@ -45,10 +45,26 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          globPatterns: ['**/*.{js,css,ico,svg,woff,woff2}', 'pwa-*.png', 'favicon.png', 'apple-touch-icon.png'],
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'pages-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -101,16 +117,7 @@ export default defineConfig(() => {
       },
     ],
     build: {
-      rollupOptions: {
-        output: {
-          manualChunks(id: string) {
-            if (id.includes('node_modules/exceljs')) return 'export_excel';
-            if (id.includes('node_modules/jspdf')) return 'export_pdf';
-            if (id.includes('node_modules/chart.js')) return 'charts';
-            return undefined;
-          },
-        },
-      },
+      chunkSizeWarningLimit: 2000,
     },
     resolve: {
       alias: {

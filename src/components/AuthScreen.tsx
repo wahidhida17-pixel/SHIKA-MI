@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, ShieldCheck, Sparkles, CheckCircle2, QrCode } from 'lucide-react';
+import { BookOpen, ShieldCheck, Sparkles, CheckCircle2 } from 'lucide-react';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import type { AuthStatus } from '../types';
@@ -8,10 +8,9 @@ import { AppLogo } from './AppLogo';
 
 interface AuthScreenProps {
   authStatus: AuthStatus;
-  onOpenStudentPortal?: () => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus, onOpenStudentPortal }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [heroError, setHeroError] = useState(false);
@@ -156,17 +155,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus, onOpenStuden
             </svg>
             <span>{loading ? 'Menghubungkan ke Google...' : 'Masuk dengan Akun Google'}</span>
           </button>
-
-          {onOpenStudentPortal && (
-            <button
-              type="button"
-              onClick={onOpenStudentPortal}
-              className="w-full flex items-center justify-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3.5 text-sm font-bold text-emerald-900 hover:bg-emerald-100 hover:border-emerald-400 transition-all cursor-pointer"
-            >
-              <QrCode className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>Portal Murojaah Siswa (Tanpa Login Email)</span>
-            </button>
-          )}
 
           <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-5 space-y-2 text-xs text-emerald-950 dark:text-emerald-200 leading-relaxed shadow-xs">
             <p className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">

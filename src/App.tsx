@@ -262,14 +262,7 @@ export default function App() {
   if (!user) {
     return (
       <>
-        <AuthScreen
-          authStatus={authStatus}
-          onOpenStudentPortal={() => {
-            window.history.replaceState({}, '', `${window.location.pathname}?portal=siswa`);
-            setPortalKelasId('');
-            setIsStudentPortal(true);
-          }}
-        />
+        <AuthScreen authStatus={authStatus} />
         <OfflineIndicator />
       </>
     );

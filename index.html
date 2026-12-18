@@ -32,7 +32,70 @@
     />
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-fallback" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;text-align:center;color:#334155;">
+        <div>
+          <p style="font-size:14px;font-weight:600;margin:0 0 8px;">Memuat SIKHA MI...</p>
+          <p id="boot-fallback-hint" style="display:none;font-size:12px;color:#64748b;margin:0 0 12px;">
+            Pembaruan aplikasi terdeteksi atau cache browser perlu disegarkan.
+          </p>
+          <button
+            id="boot-fallback-btn"
+            type="button"
+            style="display:none;background:#047857;color:#fff;border:0;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;"
+          >
+            Muat Ulang Aplikasi
+          </button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function clearCachesAndReload() {
+          var key = 'sikha_sw_recover_ts';
+          var last = Number(sessionStorage.getItem(key) || '0');
+          if (Date.now() - last < 10000) return false;
+          sessionStorage.setItem(key, String(Date.now()));
+          var tasks = [];
+          if ('serviceWorker' in navigator) {
+            tasks.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (r) { return r.unregister(); }));
+              }).catch(function () {})
+            );
+          }
+          if (typeof caches !== 'undefined') {
+            tasks.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+              }).catch(function () {})
+            );
+          }
+          Promise.all(tasks).finally(function () {
+            window.location.reload();
+          });
+          return true;
+        }
+        window.addEventListener('error', function (ev) {
+          var target = ev && ev.target;
+          if (target && target.tagName === 'SCRIPT') {
+            clearCachesAndReload();
+          }
+        }, true);
+        window.setTimeout(function () {
+          var hint = document.getElementById('boot-fallback-hint');
+          var btn = document.getElementById('boot-fallback-btn');
+          if (hint && btn) {
+            hint.style.display = 'block';
+            btn.style.display = 'inline-block';
+            btn.onclick = function () {
+              sessionStorage.removeItem('sikha_sw_recover_ts');
+              clearCachesAndReload();
+            };
+          }
+        }, 5000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
