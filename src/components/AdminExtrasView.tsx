@@ -167,11 +167,16 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ user, onUpdatePe
     try {
       setSaving(true);
       setError('');
-      const res = await uploadBrandingImage(file);
+      const isHero = field === 'login_image_url';
+      const res = await uploadBrandingImage(file, {
+        maxDimension: isHero ? 960 : 420,
+        maxChars: 150_000,
+        preferOpaque: isHero,
+      });
       setSettings((prev) => ({ ...prev, [field]: res.url }));
-      setNotice('Gambar berhasil diunggah. Klik "Simpan Pengaturan" untuk menerapkan.');
+      setNotice('Gambar berhasil diproses. Klik "Simpan Pengaturan" untuk menyimpan ke database.');
     } catch (err) {
-      setError(formatAppError(err, 'Gagal mengunggah gambar.'));
+      setError(formatAppError(err, 'Gagal memproses gambar.'));
     } finally {
       setSaving(false);
       input.value = '';

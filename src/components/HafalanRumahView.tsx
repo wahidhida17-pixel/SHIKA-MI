@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Trash2, Check } from 'lucide-react';
 import { deletePrivateAudioFile, formatAppError } from '../lib/api';
 import {
+  clearAudioFromLaporanRumah,
   deleteLaporanRumah,
   fetchLaporanRumahList,
   fetchTargetHafalanList,
@@ -72,6 +73,22 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
     } catch (err) {
       setError(formatAppError(err, 'Gagal menghapus laporan.'));
     }
+  };
+
+  const handleDeleteAudioOnly = async (item: LaporanRumahItem) => {
+    if (!item.audio_id) return;
+    setError('');
+    setNotice('');
+    await deletePrivateAudioFile(item.audio_id, item.id);
+    await clearAudioFromLaporanRumah(item.id);
+    setLaporans((prev) =>
+      prev.map((row) =>
+        row.id === item.id
+          ? { ...row, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+          : row
+      )
+    );
+    setNotice(`Rekaman suara ${item.nama_siswa || 'siswa'} berhasil dihapus.`);
   };
 
   const visibleLaporans = laporans.filter(
@@ -196,7 +213,17 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
                     </td>
                     <td className="py-3 px-4">
                       {l.audio_id ? (
-                        <PrivateAudioPlayer audioId={l.audio_id} laporanId={l.id} />
+                        <PrivateAudioPlayer
+                          audioId={l.audio_id}
+                          laporanId={l.id}
+                          audioMime={l.audio_mime}
+                          downloadFileName={`Rekaman_${l.nama_siswa || 'Siswa'}_${l.judul_hafalan || 'Hafalan'}_${l.tanggal}`}
+                          onDeleteAudio={
+                            user.role !== 'SISWA' || l.status_evaluasi !== 'Sudah dievaluasi'
+                              ? () => handleDeleteAudioOnly(l)
+                              : undefined
+                          }
+                        />
                       ) : (
                         <span className="text-xs text-slate-400">Tanpa rekaman</span>
                       )}

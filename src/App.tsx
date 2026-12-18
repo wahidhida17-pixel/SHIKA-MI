@@ -7,9 +7,10 @@ import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   fetchPengaturanMap,
   fetchPublicAuthStatus,
+  subscribeMurojaahNotifications,
   syncUserProfileOnAuth,
 } from './lib/firestoreService';
-import type { AuthStatus, AuthUser, NavTab } from './types';
+import type { AuthStatus, AuthUser, MurojaahNotificationItem, NavTab } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { Layout } from './components/Layout';
 import { DashboardView } from './components/DashboardView';
@@ -25,7 +26,7 @@ import { KelasGuruView } from './components/KelasGuruView';
 import { LogsView, PengaturanView } from './components/AdminExtrasView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MurojaahSiswaPortal } from './components/MurojaahSiswaPortal';
-import { LogOut, ShieldAlert } from 'lucide-react';
+import { Bell, LogOut, ShieldAlert, X } from 'lucide-react';
 
 const THEME_MAP: Record<string, { primary: string; hover: string }> = {
   emerald: { primary: '#047857', hover: '#065f46' },
@@ -49,6 +50,9 @@ export default function App() {
   const [pengaturan, setPengaturan] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [bootError, setBootError] = useState('');
+  const [notifications, setNotifications] = useState<MurojaahNotificationItem[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => new Set());
+  const [liveToast, setLiveToast] = useState<MurojaahNotificationItem | null>(null);
 
   useEffect(() => {
     if (import.meta.env.PROD) {
@@ -132,6 +136,62 @@ export default function App() {
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    if (!user || !user.aktif || (user.role !== 'ADMIN' && user.role !== 'GURU')) {
+      setNotifications([]);
+      setReadNotifIds(new Set());
+      setLiveToast(null);
+      return;
+    }
+
+    const storageKey = `sikha_read_notifs_${user.uid}`;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setReadNotifIds(new Set(parsed.map(String)));
+        }
+      }
+    } catch {
+      // ignore localStorage errors
+    }
+
+    const unsubNotif = subscribeMurojaahNotifications(user, (items, newArrivals) => {
+      setNotifications(items);
+      if (newArrivals.length > 0) {
+        setLiveToast(newArrivals[0]);
+      }
+    });
+
+    return () => {
+      unsubNotif();
+    };
+  }, [user?.uid, user?.aktif, user?.role]);
+
+  useEffect(() => {
+    if (!liveToast) return;
+    const timer = window.setTimeout(() => setLiveToast(null), 8500);
+    return () => window.clearTimeout(timer);
+  }, [liveToast]);
+
+  const markNotificationsRead = (ids: string[]) => {
+    if (!user || ids.length === 0) return;
+    setReadNotifIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      try {
+        localStorage.setItem(
+          `sikha_read_notifs_${user.uid}`,
+          JSON.stringify(Array.from(next).slice(-200))
+        );
+      } catch {
+        // ignore localStorage quota errors
+      }
+      return next;
+    });
+  };
 
   const handleLogout = async () => {
     try {
@@ -276,6 +336,15 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onLogout={handleLogout}
+        notifications={notifications}
+        readNotificationIds={readNotifIds}
+        onMarkAllNotificationsRead={() =>
+          markNotificationsRead(notifications.map((n) => n.id))
+        }
+        onSelectNotification={(item) => {
+          markNotificationsRead([item.id]);
+          setActiveTab('evaluasi');
+        }}
       >
         {activeTab === 'dashboard' && (
           <DashboardView user={user} pengaturan={pengaturan} onNavigate={setActiveTab} />
@@ -319,6 +388,56 @@ export default function App() {
           />
         )}
       </Layout>
+
+      {liveToast && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-xl border border-emerald-200 bg-white p-4 shadow-xl flex items-start gap-3 no-print">
+          <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+            <Bell className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-emerald-950">
+              Kiriman {liveToast.jenis_kegiatan} Baru
+            </p>
+            <p className="text-xs text-slate-700 mt-0.5">
+              <strong>{liveToast.nama_siswa}</strong> (Kelas {liveToast.nama_kelas}) mengirim{' '}
+              {liveToast.judul_hafalan}
+              {liveToast.has_audio ? ' + rekaman suara' : ''}.
+            </p>
+            <div className="flex items-center gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  markNotificationsRead([liveToast.id]);
+                  setLiveToast(null);
+                  setActiveTab('evaluasi');
+                }}
+                className="rounded-lg bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                Periksa Sekarang
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  markNotificationsRead([liveToast.id]);
+                  setLiveToast(null);
+                }}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+              >
+                Tandai dibaca
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveToast(null)}
+            aria-label="Tutup notifikasi"
+            className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <OfflineIndicator />
     </div>
   );

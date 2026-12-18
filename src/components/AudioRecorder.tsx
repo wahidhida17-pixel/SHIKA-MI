@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Volume2, RotateCcw, Sliders } from 'lucide-react';
+import { Mic, Square, Volume2, RotateCcw, Sliders, Download, Trash2 } from 'lucide-react';
 import { fetchPrivateAudioBlobUrl } from '../lib/api';
 import { AUDIO_EFFECTS, applyAudioEffect, type AudioEffectId } from '../lib/audioEffects';
 
@@ -271,12 +271,43 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
   );
 };
 
-export const PrivateAudioPlayer: React.FC<{ audioId: string; laporanId: string }> = ({
+function getAudioExtension(mimeType?: string | null): string {
+  const m = (mimeType || '').toLowerCase();
+  if (m.includes('wav')) return '.wav';
+  if (m.includes('ogg')) return '.ogg';
+  if (m.includes('mp4') || m.includes('m4a')) return '.m4a';
+  if (m.includes('mpeg') || m.includes('mp3')) return '.mp3';
+  return '.webm';
+}
+
+function sanitizeFileSlug(raw?: string): string {
+  const clean = (raw || 'Rekaman_Murojaah')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  return clean || 'Rekaman_Murojaah';
+}
+
+export interface PrivateAudioPlayerProps {
+  audioId: string;
+  laporanId: string;
+  audioMime?: string | null;
+  downloadFileName?: string;
+  onDeleteAudio?: () => Promise<void>;
+}
+
+export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
   audioId,
   laporanId,
+  audioMime,
+  downloadFileName,
+  onDeleteAudio,
 }) => {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -298,23 +329,109 @@ export const PrivateAudioPlayer: React.FC<{ audioId: string; laporanId: string }
     }
   };
 
-  if (error) {
-    return <span className="text-xs text-red-600">{error}</span>;
-  }
+  const handleDownloadAudio = async () => {
+    setDownloading(true);
+    setError('');
+    let tempUrl: string | null = null;
+    try {
+      const urlToDownload = blobUrl || (await fetchPrivateAudioBlobUrl(audioId, laporanId));
+      if (!blobUrl) {
+        tempUrl = urlToDownload;
+      }
+      const ext = getAudioExtension(audioMime);
+      const a = document.createElement('a');
+      a.href = urlToDownload;
+      a.download = `${sanitizeFileSlug(downloadFileName)}${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengunduh audio.');
+    } finally {
+      if (tempUrl) {
+        setTimeout(() => URL.revokeObjectURL(tempUrl!), 1500);
+      }
+      setDownloading(false);
+    }
+  };
 
-  if (!blobUrl) {
-    return (
-      <button
-        type="button"
-        onClick={handleLoadAudio}
-        disabled={loading}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/30 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 cursor-pointer"
-      >
-        <Volume2 className="w-3.5 h-3.5" />
-        {loading ? 'Memuat...' : 'Putar Rekaman'}
-      </button>
-    );
-  }
+  const handleConfirmDelete = async () => {
+    if (!onDeleteAudio) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await onDeleteAudio();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus rekaman.');
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
 
-  return <audio controls src={blobUrl} autoPlay className="h-9 max-w-[240px]" />;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {!blobUrl ? (
+          <button
+            type="button"
+            onClick={handleLoadAudio}
+            disabled={loading || deleting}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/30 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            {loading ? 'Memuat...' : 'Putar'}
+          </button>
+        ) : (
+          <audio controls src={blobUrl} autoPlay className="h-9 max-w-[220px]" />
+        )}
+
+        <button
+          type="button"
+          onClick={handleDownloadAudio}
+          disabled={downloading || deleting}
+          title="Unduh rekaman suara"
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-emerald-300 disabled:opacity-60 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 text-emerald-700" />
+          <span>{downloading ? '...' : 'Unduh'}</span>
+        </button>
+
+        {onDeleteAudio && !confirmDelete && (
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(true)}
+            disabled={deleting}
+            title="Hapus rekaman suara"
+            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {onDeleteAudio && confirmDelete && (
+          <div className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+            <button
+              type="button"
+              onClick={handleConfirmDelete}
+              disabled={deleting}
+              className="text-[11px] font-bold text-red-700 hover:underline cursor-pointer disabled:opacity-60"
+            >
+              {deleting ? 'Menghapus...' : 'Hapus Audio?'}
+            </button>
+            <span className="text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              disabled={deleting}
+              className="text-[11px] font-medium text-slate-600 hover:underline cursor-pointer"
+            >
+              Batal
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <p className="text-[11px] text-red-600">{error}</p>}
+    </div>
+  );
 };

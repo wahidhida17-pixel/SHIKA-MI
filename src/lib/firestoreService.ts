@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -26,6 +27,7 @@ import type {
   LogAktivitasItem,
   MasterHafalanItem,
   MonitoringSummary,
+  MurojaahNotificationItem,
   SetoranSekolahItem,
   SiswaItem,
   StatusAktivitas,
@@ -280,11 +282,11 @@ export async function savePengaturanMap(
     semester_aktif: settings.semester_aktif === 'Genap' ? 'Genap' : 'Ganjil',
     max_audio_mb: clip(String(Math.min(Math.max(Number(settings.max_audio_mb) || 10, 1), 25)), 10),
     catatan_pengumuman: clip(settings.catatan_pengumuman ?? '', 500),
-    logo_url: clip(settings.logo_url ?? '', 300),
-    login_image_url: clip(settings.login_image_url ?? '', 300),
-    kop_logo_kiri_url: clip(settings.kop_logo_kiri_url ?? '', 300),
-    kop_logo_kanan_url: clip(settings.kop_logo_kanan_url ?? '', 300),
-    ttd_kepala_url: clip(settings.ttd_kepala_url ?? '', 300),
+    logo_url: clip(settings.logo_url ?? '', 180_000),
+    login_image_url: clip(settings.login_image_url ?? '', 180_000),
+    kop_logo_kiri_url: clip(settings.kop_logo_kiri_url ?? '', 180_000),
+    kop_logo_kanan_url: clip(settings.kop_logo_kanan_url ?? '', 180_000),
+    ttd_kepala_url: clip(settings.ttd_kepala_url ?? '', 180_000),
     kop_dokumen: clip(settings.kop_dokumen ?? '', 600),
     updatedAt: serverTimestamp(),
   };
@@ -1908,7 +1910,10 @@ export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRuma
       if (!user.guru_id) return [];
       const authorizedSiswas = await fetchSiswaList(user);
       const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
-      if (authorizedIds.size === 0) return [];
+      const authorizedKelasNames = new Set(
+        authorizedSiswas.map((s) => (s.nama_kelas || '').trim().toLowerCase()).filter(Boolean)
+      );
+      if (authorizedIds.size === 0 && authorizedKelasNames.size === 0) return [];
 
       const snap = await getDocs(query(collection(db, 'laporan_rumah'), limit(500)));
       const rows: LaporanRumahItem[] = snap.docs
@@ -1944,7 +1949,17 @@ export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRuma
             audio_durasi: typeof d.audio_durasi === 'number' ? d.audio_durasi : null,
           };
         })
-        .filter((item) => authorizedIds.has(item.siswa_id));
+        .filter((item) => {
+          if (authorizedIds.has(item.siswa_id)) return true;
+          if (
+            item.siswa_id.startsWith('siswa_qr_') &&
+            item.nama_kelas &&
+            authorizedKelasNames.has(item.nama_kelas.trim().toLowerCase())
+          ) {
+            return true;
+          }
+          return false;
+        });
       rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
       return rows;
     }
@@ -2083,6 +2098,132 @@ export async function attachAudioToLaporanRumah(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
+}
+
+export async function clearAudioFromLaporanRumah(laporanId: string): Promise<void> {
+  const path = `laporan_rumah/${laporanId}`;
+  try {
+    await updateDoc(doc(db, 'laporan_rumah', laporanId), {
+      audio_id: null,
+      audio_mime: null,
+      audio_size: null,
+      audio_durasi: null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeMurojaahNotifications(
+  user: AuthUser,
+  onUpdate: (items: MurojaahNotificationItem[], newArrivals: MurojaahNotificationItem[]) => void
+): () => void {
+  if (!user.aktif || (user.role !== 'ADMIN' && user.role !== 'GURU')) {
+    return () => {};
+  }
+
+  let unsubSnapshot: (() => void) | null = null;
+  let cancelled = false;
+
+  const start = async () => {
+    let authorizedIds: Set<string> | null = null;
+    let authorizedKelasNames: Set<string> | null = null;
+
+    if (user.role === 'GURU') {
+      try {
+        const authorizedSiswas = await fetchSiswaList(user);
+        authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
+        authorizedKelasNames = new Set(
+          authorizedSiswas.map((s) => (s.nama_kelas || '').trim().toLowerCase()).filter(Boolean)
+        );
+      } catch {
+        authorizedIds = new Set();
+        authorizedKelasNames = new Set();
+      }
+    }
+
+    if (cancelled) return;
+
+    let isFirst = true;
+    const knownIds = new Set<string>();
+    const q = query(
+      collection(db, 'laporan_rumah'),
+      orderBy('createdAt', 'desc'),
+      limit(40)
+    );
+
+    unsubSnapshot = onSnapshot(
+      q,
+      (snap) => {
+        const mapDoc = (docSnap: typeof snap.docs[number]): MurojaahNotificationItem | null => {
+          const d = docSnap.data();
+          const siswaId = String(d.siswa_id ?? '');
+          const namaKelas = String(d.nama_kelas ?? '');
+
+          if (user.role === 'GURU' && authorizedIds && authorizedKelasNames) {
+            const matchDirect = authorizedIds.has(siswaId);
+            const matchQrClass =
+              siswaId.startsWith('siswa_qr_') &&
+              namaKelas &&
+              authorizedKelasNames.has(namaKelas.trim().toLowerCase());
+            if (!matchDirect && !matchQrClass) {
+              return null;
+            }
+          }
+
+          const createdMs =
+            d.createdAt instanceof Timestamp
+              ? d.createdAt.toMillis()
+              : Date.parse(String(d.tanggal ?? '')) || Date.now();
+
+          return {
+            id: docSnap.id,
+            nama_siswa: String(d.nama_siswa || 'Siswa'),
+            nama_kelas: namaKelas || '-',
+            judul_hafalan: String(d.judul_hafalan || 'Hafalan'),
+            jenis_kegiatan: d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru',
+            tanggal: String(d.tanggal ?? ''),
+            has_audio: Boolean(d.audio_id),
+            status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
+            created_at_ms: createdMs,
+          };
+        };
+
+        const allItems = snap.docs
+          .map(mapDoc)
+          .filter((x): x is MurojaahNotificationItem => x !== null);
+
+        const newArrivals: MurojaahNotificationItem[] = [];
+        if (isFirst) {
+          allItems.forEach((item) => knownIds.add(item.id));
+          isFirst = false;
+        } else {
+          snap.docChanges().forEach((chg) => {
+            if (chg.type === 'added' && !knownIds.has(chg.doc.id)) {
+              knownIds.add(chg.doc.id);
+              const mapped = allItems.find((x) => x.id === chg.doc.id);
+              if (mapped && mapped.status_evaluasi === 'Belum dievaluasi') {
+                newArrivals.push(mapped);
+              }
+            }
+          });
+        }
+
+        onUpdate(allItems, newArrivals);
+      },
+      (err) => {
+        console.warn('Listener notifikasi murojaah berhenti:', err);
+      }
+    );
+  };
+
+  void start();
+
+  return () => {
+    cancelled = true;
+    if (unsubSnapshot) unsubSnapshot();
+  };
 }
 
 export async function updateLaporanStatusAktivitas(

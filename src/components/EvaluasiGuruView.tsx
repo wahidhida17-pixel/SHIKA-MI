@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckSquare, Trash2, X } from 'lucide-react';
 import { deletePrivateAudioFile, formatAppError } from '../lib/api';
 import {
+  clearAudioFromLaporanRumah,
   deleteLaporanRumah,
   fetchLaporanRumahList,
   formatRentangHafalan,
@@ -88,6 +89,27 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
     } catch (err) {
       setError(formatAppError(err, 'Gagal menghapus laporan.'));
     }
+  };
+
+  const handleDeleteAudioOnly = async (item: LaporanRumahItem) => {
+    if (!item.audio_id) return;
+    setError('');
+    setNotice('');
+    await deletePrivateAudioFile(item.audio_id, item.id);
+    await clearAudioFromLaporanRumah(item.id);
+    setItems((prev) =>
+      prev.map((row) =>
+        row.id === item.id
+          ? { ...row, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+          : row
+      )
+    );
+    setSelectedItem((prev) =>
+      prev && prev.id === item.id
+        ? { ...prev, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+        : prev
+    );
+    setNotice(`Rekaman suara ${item.nama_siswa || 'siswa'} berhasil dihapus.`);
   };
 
   const filtered = items.filter(
@@ -191,7 +213,13 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
                     </td>
                     <td className="py-3 px-4">
                       {item.audio_id ? (
-                        <PrivateAudioPlayer audioId={item.audio_id} laporanId={item.id} />
+                        <PrivateAudioPlayer
+                          audioId={item.audio_id}
+                          laporanId={item.id}
+                          audioMime={item.audio_mime}
+                          downloadFileName={`Rekaman_${item.nama_siswa || 'Siswa'}_${item.judul_hafalan || 'Hafalan'}_${item.tanggal}`}
+                          onDeleteAudio={() => handleDeleteAudioOnly(item)}
+                        />
                       ) : (
                         <span className="text-xs text-slate-400">Tidak ada audio</span>
                       )}
@@ -269,7 +297,13 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
               </p>
               {selectedItem.audio_id && (
                 <div className="pt-2">
-                  <PrivateAudioPlayer audioId={selectedItem.audio_id} laporanId={selectedItem.id} />
+                  <PrivateAudioPlayer
+                    audioId={selectedItem.audio_id}
+                    laporanId={selectedItem.id}
+                    audioMime={selectedItem.audio_mime}
+                    downloadFileName={`Rekaman_${selectedItem.nama_siswa || 'Siswa'}_${selectedItem.judul_hafalan || 'Hafalan'}_${selectedItem.tanggal}`}
+                    onDeleteAudio={() => handleDeleteAudioOnly(selectedItem)}
+                  />
                 </div>
               )}
             </div>

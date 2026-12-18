@@ -168,6 +168,18 @@ export interface LaporanRumahItem {
   audio_durasi?: number | null;
 }
 
+export interface MurojaahNotificationItem {
+  id: string;
+  nama_siswa: string;
+  nama_kelas: string;
+  judul_hafalan: string;
+  jenis_kegiatan: 'Hafalan Baru' | 'Murojaah';
+  tanggal: string;
+  has_audio: boolean;
+  status_evaluasi: StatusEvaluasi;
+  created_at_ms: number;
+}
+
 export interface LogAktivitasItem {
   id: string;
   user_id: string;

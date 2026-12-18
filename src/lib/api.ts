@@ -129,22 +129,94 @@ async function loadAudioFromFirestoreFallback(laporanId: string): Promise<string
   return URL.createObjectURL(blob);
 }
 
-export async function uploadBrandingImage(file: File): Promise<{ url: string }> {
-  const headers = await getBearerHeaders();
-  const fd = new FormData();
-  fd.append('image', file);
+export interface BrandingImageOptions {
+  maxDimension?: number;
+  maxChars?: number;
+  preferOpaque?: boolean;
+}
 
-  const response = await fetch('/api/upload-image', {
-    method: 'POST',
-    headers,
-    body: fd,
-  });
+async function compressImageToDataUrl(
+  file: File,
+  options: BrandingImageOptions = {}
+): Promise<string> {
+  const maxDimStart = options.maxDimension ?? 420;
+  const maxChars = options.maxChars ?? 150_000;
+  const preferOpaque = Boolean(options.preferOpaque);
 
-  const payload = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
-  if (!response.ok || !payload.url) {
-    throw new Error(payload.error || `Gagal mengunggah gambar (${response.status}).`);
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Berkas gambar tidak dapat dibaca.'));
+      el.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) {
+      throw new Error('Dimensi gambar tidak valid.');
+    }
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser tidak mendukung pemrosesan gambar.');
+    }
+
+    const dimCandidates = [maxDimStart, Math.round(maxDimStart * 0.75), 260, 180];
+    const qualityCandidates = [0.86, 0.72, 0.56];
+
+    for (const maxDim of dimCandidates) {
+      const scale = Math.min(1, maxDim / Math.max(natW, natH));
+      const targetW = Math.max(1, Math.round(natW * scale));
+      const targetH = Math.max(1, Math.round(natH * scale));
+      canvas.width = targetW;
+      canvas.height = targetH;
+
+      ctx.clearRect(0, 0, targetW, targetH);
+      if (preferOpaque) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+      }
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      for (const q of qualityCandidates) {
+        const mime = preferOpaque ? 'image/jpeg' : 'image/webp';
+        let dataUrl = canvas.toDataURL(mime, q);
+        if (!preferOpaque && !dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/png');
+        }
+        if (dataUrl.length <= maxChars) {
+          return dataUrl;
+        }
+      }
+    }
+
+    // Final fallback at compact 160px PNG/JPEG
+    const finalScale = Math.min(1, 160 / Math.max(natW, natH));
+    canvas.width = Math.max(1, Math.round(natW * finalScale));
+    canvas.height = Math.max(1, Math.round(natH * finalScale));
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (preferOpaque) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.6);
+    }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
-  return { url: payload.url };
+}
+
+export async function uploadBrandingImage(
+  file: File,
+  options?: BrandingImageOptions
+): Promise<{ url: string }> {
+  const dataUrl = await compressImageToDataUrl(file, options);
+  return { url: dataUrl };
 }
 
 export async function uploadPrivateAudio(
