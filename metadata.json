@@ -1,0 +1,6 @@
+{
+  "name": "SIKHA MI — Sistem Informasi Kontrol Hafalan Siswa",
+  "description": "Aplikasi kontrol, pemantauan, rekaman audio, dan evaluasi hafalan siswa Madrasah Ibtidaiyah Syuriyah Pebatan kelas 1 sampai 6.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

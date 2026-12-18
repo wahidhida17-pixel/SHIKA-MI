@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Akun pengguna SIKHA MI terhubung ke Firebase Auth UID dengan peran RBAC dan tautan profil guru/siswa.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID pemilik akun", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "description": "Email Google terverifikasi pengguna", "maxLength": 200 },
+        "nama_lengkap": { "type": "string", "description": "Nama lengkap pengguna", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["ADMIN", "GURU", "SISWA"], "description": "Peran akses pengguna" },
+        "aktif": { "type": "boolean", "description": "Status aktif akun" },
+        "guru_id": { "type": "string", "description": "ID dokumen guru jika role GURU (opsional)", "maxLength": 128 },
+        "siswa_id": { "type": "string", "description": "ID dokumen siswa jika role SISWA (opsional)", "maxLength": 128 },
+        "invite_id": { "type": "string", "description": "ID undangan peran yang diklaim saat pendaftaran awal", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembuatan akun" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan terakhir" }
+      },
+      "required": ["uid", "email", "nama_lengkap", "role", "aktif", "createdAt", "updatedAt"]
+    },
+    "UserInvite": {
+      "title": "UserInvite",
+      "description": "Pra-registrasi email Google oleh Administrator untuk menetapkan peran dan tautan profil Guru atau Siswa.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "description": "Email Google pengguna yang diundang", "maxLength": 200 },
+        "nama_lengkap": { "type": "string", "description": "Nama lengkap pengguna", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["ADMIN", "GURU", "SISWA"], "description": "Peran yang ditetapkan Admin" },
+        "aktif": { "type": "boolean", "description": "Apakah akun langsung aktif saat masuk" },
+        "guru_id": { "type": "string", "description": "ID dokumen guru terkait", "maxLength": 128 },
+        "siswa_id": { "type": "string", "description": "ID dokumen siswa terkait", "maxLength": 128 },
+        "claimed_uid": { "type": "string", "description": "Firebase Auth UID setelah pengguna masuk", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "nama_lengkap", "role", "aktif", "createdAt", "updatedAt"]
+    },
+    "Kelas": {
+      "title": "Kelas",
+      "description": "Data rombongan belajar kelas 1 sampai 6 MI Syuriyah Pebatan.",
+      "type": "object",
+      "properties": {
+        "nama_kelas": { "type": "string", "maxLength": 30 },
+        "tingkat": { "type": "number", "description": "Tingkat kelas 1-6" },
+        "wali_kelas": { "type": "string", "maxLength": 120 },
+        "tahun_pelajaran": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama_kelas", "tingkat", "wali_kelas", "tahun_pelajaran", "createdAt", "updatedAt"]
+    },
+    "Guru": {
+      "title": "Guru",
+      "description": "Data guru pembimbing tahfidz beserta informasi kontak (PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "nama": { "type": "string", "maxLength": 120 },
+        "no_hp": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 200 },
+        "spesialisasi": { "type": "string", "maxLength": 120 },
+        "aktif": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nip", "nama", "no_hp", "email", "spesialisasi", "aktif", "createdAt", "updatedAt"]
+    },
+    "Siswa": {
+      "title": "Siswa",
+      "description": "Data induk siswa dan wali murid beserta penugasan kelas dan guru tahfidz.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nisn": { "type": "string", "maxLength": 30 },
+        "nis": { "type": "string", "maxLength": 30 },
+        "nama": { "type": "string", "maxLength": 120 },
+        "jenis_kelamin": { "type": "string", "enum": ["L", "P"] },
+        "kelas_id": { "type": "string", "maxLength": 128 },
+        "nama_kelas": { "type": "string", "maxLength": 30 },
+        "tingkat": { "type": "number" },
+        "guru_tahfidz_id": { "type": "string", "maxLength": 128 },
+        "nama_guru_tahfidz": { "type": "string", "maxLength": 120 },
+        "nama_wali": { "type": "string", "maxLength": 120 },
+        "no_hp_wali": { "type": "string", "maxLength": 30 },
+        "aktif": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nisn", "nis", "nama", "jenis_kelamin", "nama_wali", "no_hp_wali", "aktif", "createdAt", "updatedAt"]
+    },
+    "MasterHafalan": {
+      "title": "MasterHafalan",
+      "description": "Katalog materi hafalan eksklusif Juz 30 dan Fashohati / Jilid Dasar 1-5.",
+      "type": "object",
+      "properties": {
+        "kategori": { "type": "string", "enum": ["Hafalan Al-Qur'an", "Fashohati / Jilid Dasar"] },
+        "judul": { "type": "string", "maxLength": 120 },
+        "jumlah_ayat": { "type": "number" },
+        "tingkat_kelas": { "type": "string", "maxLength": 20 },
+        "keterangan": { "type": "string", "maxLength": 240 },
+        "urutan": { "type": "number" },
+        "aktif": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kategori", "judul", "jumlah_ayat", "tingkat_kelas", "keterangan", "urutan", "aktif", "createdAt", "updatedAt"]
+    },
+    "TargetHafalan": {
+      "title": "TargetHafalan",
+      "description": "Target hafalan siswa per semester yang ditetapkan Admin atau Guru Tahfidz.",
+      "type": "object",
+      "properties": {
+        "siswa_id": { "type": "string", "maxLength": 128 },
+        "guru_tahfidz_id": { "type": "string", "maxLength": 128 },
+        "master_hafalan_id": { "type": "string", "maxLength": 128 },
+        "ayat_awal": { "type": "number" },
+        "ayat_akhir": { "type": "number" },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "tahun_pelajaran": { "type": "string", "maxLength": 20 },
+        "batas_waktu": { "type": "string", "maxLength": 20 },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "ditetapkan_oleh": { "type": "string", "maxLength": 128 },
+        "nama_penetap": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Berjalan", "Tercapai"] },
+        "nama_siswa": { "type": "string", "maxLength": 120 },
+        "nama_kelas": { "type": "string", "maxLength": 30 },
+        "nama_guru_tahfidz": { "type": "string", "maxLength": 120 },
+        "kategori": { "type": "string", "maxLength": 60 },
+        "judul_hafalan": { "type": "string", "maxLength": 120 },
+        "jumlah_ayat": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siswa_id", "master_hafalan_id", "ayat_awal", "ayat_akhir", "semester", "tahun_pelajaran", "ditetapkan_oleh", "status", "createdAt", "updatedAt"]
+    },
+    "SetoranSekolah": {
+      "title": "SetoranSekolah",
+      "description": "Catatan setoran hafalan langsung bersama guru tahfidz di sekolah.",
+      "type": "object",
+      "properties": {
+        "siswa_id": { "type": "string", "maxLength": 128 },
+        "guru_id": { "type": "string", "maxLength": 128 },
+        "guru_tahfidz_id": { "type": "string", "maxLength": 128 },
+        "master_hafalan_id": { "type": "string", "maxLength": 128 },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "ayat_awal": { "type": "number" },
+        "ayat_akhir": { "type": "number" },
+        "nilai": { "type": "number" },
+        "predikat": { "type": "string", "maxLength": 40 },
+        "catatan": { "type": "string", "maxLength": 500 },
+        "nama_siswa": { "type": "string", "maxLength": 120 },
+        "nis": { "type": "string", "maxLength": 30 },
+        "nama_kelas": { "type": "string", "maxLength": 30 },
+        "nama_guru": { "type": "string", "maxLength": 120 },
+        "kategori": { "type": "string", "maxLength": 60 },
+        "judul_hafalan": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siswa_id", "guru_id", "master_hafalan_id", "tanggal", "ayat_awal", "ayat_akhir", "nilai", "predikat", "createdAt"]
+    },
+    "LaporanRumah": {
+      "title": "LaporanRumah",
+      "description": "Laporan hafalan baru dan murojaah siswa di rumah beserta status evaluasi guru dan metadata audio privat.",
+      "type": "object",
+      "properties": {
+        "siswa_id": { "type": "string", "maxLength": 128 },
+        "guru_tahfidz_id": { "type": "string", "maxLength": 128 },
+        "master_hafalan_id": { "type": "string", "maxLength": 128 },
+        "jenis_kegiatan": { "type": "string", "enum": ["Hafalan Baru", "Murojaah"] },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "ayat_awal": { "type": "number" },
+        "ayat_akhir": { "type": "number" },
+        "durasi_menit": { "type": "number" },
+        "catatan_siswa": { "type": "string", "maxLength": 500 },
+        "status_aktivitas": { "type": "string", "enum": ["Belum dikerjakan", "Sudah dilaporkan", "Selesai menurut siswa"] },
+        "status_evaluasi": { "type": "string", "enum": ["Belum dievaluasi", "Sudah dievaluasi", "Perlu pengulangan"] },
+        "nilai_evaluasi": { "type": "number" },
+        "catatan_guru": { "type": "string", "maxLength": 500 },
+        "dievaluasi_oleh": { "type": "string", "maxLength": 128 },
+        "dievaluasi_at": { "type": "string", "maxLength": 40 },
+        "nama_evaluator": { "type": "string", "maxLength": 120 },
+        "nama_siswa": { "type": "string", "maxLength": 120 },
+        "nis": { "type": "string", "maxLength": 30 },
+        "nama_kelas": { "type": "string", "maxLength": 30 },
+        "nama_guru_tahfidz": { "type": "string", "maxLength": 120 },
+        "kategori": { "type": "string", "maxLength": 60 },
+        "judul_hafalan": { "type": "string", "maxLength": 120 },
+        "audio_id": { "type": "string", "maxLength": 160 },
+        "audio_mime": { "type": "string", "maxLength": 60 },
+        "audio_size": { "type": "number" },
+        "audio_durasi": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siswa_id", "master_hafalan_id", "jenis_kegiatan", "tanggal", "ayat_awal", "ayat_akhir", "durasi_menit", "status_aktivitas", "status_evaluasi", "createdAt", "updatedAt"]
+    },
+    "Pengaturan": {
+      "title": "Pengaturan",
+      "description": "Pengaturan instansi madrasah, branding logo, gambar login, kop dokumen, dan parameter aplikasi.",
+      "type": "object",
+      "properties": {
+        "nama_instansi": { "type": "string", "maxLength": 120 },
+        "alamat_instansi": { "type": "string", "maxLength": 240 },
+        "kepala_madrasah": { "type": "string", "maxLength": 120 },
+        "tahun_pelajaran_aktif": { "type": "string", "maxLength": 20 },
+        "semester_aktif": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "max_audio_mb": { "type": "string", "maxLength": 10 },
+        "catatan_pengumuman": { "type": "string", "maxLength": 500 },
+        "logo_url": { "type": "string", "maxLength": 300 },
+        "login_image_url": { "type": "string", "maxLength": 300 },
+        "kop_dokumen": { "type": "string", "maxLength": 600 },
+        "kop_logo_kiri_url": { "type": "string", "maxLength": 300 },
+        "kop_logo_kanan_url": { "type": "string", "maxLength": 300 },
+        "nip_kepala_madrasah": { "type": "string", "maxLength": 60 },
+        "kota_surat": { "type": "string", "maxLength": 80 },
+        "ttd_kepala_url": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nama_instansi", "tahun_pelajaran_aktif", "semester_aktif", "max_audio_mb", "updatedAt"]
+    },
+    "LogAktivitas": {
+      "title": "LogAktivitas",
+      "description": "Catatan audit aktivitas pengguna di aplikasi SIKHA MI.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 30 },
+        "aksi": { "type": "string", "maxLength": 80 },
+        "entitas": { "type": "string", "maxLength": 60 },
+        "entitas_id": { "type": "string", "maxLength": 128 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "username", "role", "aksi", "entitas", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna dan peran RBAC (terisolasi per pemilik/Admin)."
+    },
+    "/user_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/UserInvite" },
+      "description": "Undangan email untuk penautan otomatis peran Guru dan Siswa saat login Google pertama."
+    },
+    "/kelas/{kelasId}": {
+      "schema": { "$ref": "#/entities/Kelas" },
+      "description": "Daftar rombongan belajar kelas 1-6."
+    },
+    "/guru/{guruId}": {
+      "schema": { "$ref": "#/entities/Guru" },
+      "description": "Data guru pembimbing tahfidz."
+    },
+    "/siswa/{siswaId}": {
+      "schema": { "$ref": "#/entities/Siswa" },
+      "description": "Data siswa dan penugasan guru tahfidz."
+    },
+    "/master_hafalan/{masterId}": {
+      "schema": { "$ref": "#/entities/MasterHafalan" },
+      "description": "Katalog materi hafalan Juz 30 dan Fashohati Jilid 1-5."
+    },
+    "/target_hafalan/{targetId}": {
+      "schema": { "$ref": "#/entities/TargetHafalan" },
+      "description": "Target hafalan siswa per semester."
+    },
+    "/setoran_sekolah/{setoranId}": {
+      "schema": { "$ref": "#/entities/SetoranSekolah" },
+      "description": "Riwayat setoran hafalan langsung di madrasah."
+    },
+    "/laporan_rumah/{laporanId}": {
+      "schema": { "$ref": "#/entities/LaporanRumah" },
+      "description": "Laporan hafalan baru dan murojaah di rumah beserta evaluasi guru dan metadata audio."
+    },
+    "/pengaturan/{settingId}": {
+      "schema": { "$ref": "#/entities/Pengaturan" },
+      "description": "Pengaturan identitas dan branding aplikasi (dokumen app_config)."
+    },
+    "/log_aktivitas/{logId}": {
+      "schema": { "$ref": "#/entities/LogAktivitas" },
+      "description": "Audit log aktivitas sistem."
+    }
+  }
+}
