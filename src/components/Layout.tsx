@@ -17,6 +17,7 @@ import {
   Bell,
   Volume2,
   CheckCheck,
+  GraduationCap,
 } from 'lucide-react';
 import type { AuthUser, MurojaahNotificationItem, NavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -51,6 +52,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'evaluasi', label: 'Evaluasi Guru', icon: CheckSquare, roles: ['GURU', 'ADMIN'] },
   { id: 'target', label: 'Target Hafalan', icon: Target, roles: ['ADMIN', 'GURU', 'SISWA'] },
   { id: 'monitoring', label: 'Monitoring & Grafik', icon: BarChart3, roles: ['ADMIN', 'GURU', 'SISWA'] },
+  { id: 'raport', label: 'Raport Tahfidz', icon: GraduationCap, roles: ['ADMIN', 'GURU', 'SISWA'] },
   { id: 'laporan', label: 'Laporan PDF & Excel', icon: FileSpreadsheet, roles: ['ADMIN', 'GURU', 'SISWA'] },
   { id: 'master', label: 'Data Guru, Siswa & Master', icon: Database, roles: ['ADMIN'] },
   { id: 'users', label: 'Manajemen Pengguna', icon: Users, roles: ['ADMIN'] },

@@ -254,6 +254,7 @@ export type NavTab =
   | 'rumah'
   | 'evaluasi'
   | 'monitoring'
+  | 'raport'
   | 'laporan'
   | 'logs'
   | 'pengaturan';

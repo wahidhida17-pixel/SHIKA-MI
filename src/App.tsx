@@ -21,6 +21,7 @@ import { SetoranSekolahView } from './components/SetoranSekolahView';
 import { HafalanRumahView } from './components/HafalanRumahView';
 import { EvaluasiGuruView } from './components/EvaluasiGuruView';
 import { MonitoringView } from './components/MonitoringView';
+import { RaportView } from './components/RaportView';
 import { LaporanView } from './components/LaporanView';
 import { KelasGuruView } from './components/KelasGuruView';
 import { LogsView, PengaturanView } from './components/AdminExtrasView';
@@ -357,7 +358,8 @@ export default function App() {
         {activeTab === 'evaluasi' && (user.role === 'GURU' || user.role === 'ADMIN') && (
           <EvaluasiGuruView user={user} />
         )}
-        {activeTab === 'monitoring' && <MonitoringView user={user} />}
+        {activeTab === 'monitoring' && <MonitoringView user={user} pengaturan={pengaturan} />}
+        {activeTab === 'raport' && <RaportView user={user} pengaturan={pengaturan} />}
         {activeTab === 'laporan' && <LaporanView user={user} pengaturan={pengaturan} />}
         {activeTab === 'logs' && user.role === 'ADMIN' && <LogsView />}
         {activeTab === 'pengaturan' && user.role === 'ADMIN' && (
