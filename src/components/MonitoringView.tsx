@@ -16,6 +16,7 @@ import {
   formatTanggalIndonesia,
   getKopLines,
 } from '../lib/pdfUtils';
+import { exportBukuPenghubungWord } from '../lib/wordUtils';
 import type {
   AuthUser,
   LaporanRumahItem,
@@ -42,6 +43,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({ user, pengaturan
   const [passbookTarget, setPassbookTarget] = useState<TargetHafalanItem[]>([]);
   const [passbookLoading, setPassbookLoading] = useState(false);
   const [downloadingPassbook, setDownloadingPassbook] = useState(false);
+  const [downloadingPassbookWord, setDownloadingPassbookWord] = useState(false);
   const [passbookError, setPassbookError] = useState('');
 
   const monthlyCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -316,6 +318,28 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({ user, pengaturan
     }
   };
 
+  const handleDownloadPassbookWord = async () => {
+    if (!passbookStudent) return;
+    setDownloadingPassbookWord(true);
+    setPassbookError('');
+    try {
+      await exportBukuPenghubungWord({
+        pengaturan,
+        student: {
+          ...passbookStudent,
+          nis: passbookNis,
+        },
+        targets: passbookTarget,
+        setorans: passbookSetoran,
+        rumahs: passbookRumah,
+      });
+    } catch (err) {
+      setPassbookError(formatAppError(err, 'Gagal membuat file Word Buku Penghubung.'));
+    } finally {
+      setDownloadingPassbookWord(false);
+    }
+  };
+
   const kopLines = getKopLines(pengaturan);
 
   if (loading) {
@@ -510,6 +534,15 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({ user, pengaturan
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={passbookLoading || downloadingPassbookWord}
+                  onClick={handleDownloadPassbookWord}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-700 bg-white px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-60 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {downloadingPassbookWord ? 'Menyiapkan Word...' : 'Unduh Word'}
+                </button>
                 <button
                   type="button"
                   disabled={passbookLoading || downloadingPassbook}

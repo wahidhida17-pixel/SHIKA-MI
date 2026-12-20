@@ -10,6 +10,7 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  FileText,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import { formatAppError } from '../lib/api';
@@ -32,6 +33,7 @@ import {
   safeFilePart,
   type RaportStudentBundle,
 } from '../lib/pdfUtils';
+import { exportRaportWord } from '../lib/wordUtils';
 import type {
   AuthUser,
   GuruItem,
@@ -59,6 +61,7 @@ export const RaportView: React.FC<RaportViewProps> = ({ user, pengaturan }) => {
   const [targets, setTargets] = useState<TargetHafalanItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingWord, setExportingWord] = useState(false);
   const [error, setError] = useState('');
 
   const todayIso = useMemo(() => getLocalIsoToday(), []);
@@ -284,6 +287,40 @@ export const RaportView: React.FC<RaportViewProps> = ({ user, pengaturan }) => {
       setError(formatAppError(err, 'Gagal membuat berkas PDF raport.'));
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleDownloadWord = async (subset?: RaportStudentBundle[]) => {
+    const list = subset && subset.length > 0 ? subset : bundles;
+    if (list.length === 0) return;
+    setExportingWord(true);
+    setError('');
+    try {
+      const labelTarget =
+        list.length === 1
+          ? `Siswa_${safeFilePart(list[0].siswa.nama)}`
+          : `Kelas_${safeFilePart(selectedKelasObj?.nama_kelas || 'Semua')}`;
+      const semPart = safeFilePart(semester || 'Semua');
+      const tpPart = safeFilePart((tahunPelajaran || '2026-2027').replace('/', '-'));
+
+      await exportRaportWord({
+        bundles: list,
+        pengaturan,
+        semesterLabel: semester || 'Semua',
+        tahunPelajaranLabel: tahunPelajaran || pengaturan.tahun_pelajaran_aktif || '2026/2027',
+        tanggalRaport,
+        includeTarget,
+        includeMurojaah,
+        customGuruNama,
+        customGuruNip,
+        ttdGuruDataUrl,
+        customCatatan: scope === 'siswa' || list.length === 1 ? customCatatan : '',
+        fileName: `Raport_Tahfidz_${labelTarget}_${semPart}_${tpPart}.docx`,
+      });
+    } catch (err) {
+      setError(formatAppError(err, 'Gagal membuat berkas Word raport.'));
+    } finally {
+      setExportingWord(false);
     }
   };
 
@@ -795,6 +832,19 @@ export const RaportView: React.FC<RaportViewProps> = ({ user, pengaturan }) => {
           </button>
           <button
             type="button"
+            disabled={exportingWord || bundles.length === 0}
+            onClick={() => handleDownloadWord()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-700 bg-white px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
+          >
+            <FileText className="w-4 h-4" />
+            {exportingWord
+              ? 'Menyiapkan Word...'
+              : scope === 'kelas' && bundles.length > 1
+              ? `Unduh Word (${bundles.length} Siswa)`
+              : 'Unduh Word'}
+          </button>
+          <button
+            type="button"
             disabled={exportingPdf || bundles.length === 0}
             onClick={() => handleDownloadPdf()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
@@ -1082,12 +1132,21 @@ export const RaportView: React.FC<RaportViewProps> = ({ user, pengaturan }) => {
             </button>
             <button
               type="button"
+              disabled={exportingWord}
+              onClick={() => handleDownloadWord([bundles[safePreviewIdx]])}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-700 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Word
+            </button>
+            <button
+              type="button"
               disabled={exportingPdf}
               onClick={() => handleDownloadPdf([bundles[safePreviewIdx]])}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
             >
               <FileDown className="w-3.5 h-3.5" />
-              Unduh Siswa Ini
+              PDF
             </button>
           </div>
         </div>

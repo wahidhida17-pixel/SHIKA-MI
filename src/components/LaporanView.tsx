@@ -9,11 +9,13 @@ import {
   PenTool,
   Trash2,
   Calendar,
+  FileText,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatAppError } from '../lib/api';
+import { exportLaporanWord } from '../lib/wordUtils';
 import {
   fetchGuruList,
   fetchKelasList,
@@ -202,6 +204,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ user, pengaturan }) =>
   const [allTarget, setAllTarget] = useState<TargetHafalanItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingWord, setExportingWord] = useState(false);
   const [error, setError] = useState('');
 
   const todayIso = useMemo(() => getLocalIsoToday(), []);
@@ -663,6 +666,48 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ user, pengaturan }) =>
     URL.revokeObjectURL(url);
   };
 
+  const exportWord = async () => {
+    setExportingWord(true);
+    setError('');
+    try {
+      const subtitleText = `Tahun Pelajaran: ${
+        tahunPelajaran || pengaturan.tahun_pelajaran_aktif || 'Semua'
+      }  |  Semester: ${semester || pengaturan.semester_aktif || 'Semua'}  |  Periode: ${periodeLabel}`;
+      await exportLaporanWord({
+        pengaturan,
+        orientation,
+        documentTitle,
+        subtitleText,
+        siswaLabel: selectedSiswa
+          ? `${selectedSiswa.nama} (${selectedSiswa.nis || '-'})`
+          : 'Semua Siswa',
+        kelasLabel: selectedKelas
+          ? `Kelas ${selectedKelas.nama_kelas}`
+          : selectedSiswa?.nama_kelas
+          ? `Kelas ${selectedSiswa.nama_kelas}`
+          : 'Semua Kelas',
+        guruLabel: resolvedGuru.nama || 'Semua Guru Tahfidz',
+        summaryDataText,
+        showSekolahTable,
+        showRumahTable,
+        rumahTableHeading,
+        includeTarget,
+        sekolahRows: report.sekolah,
+        rumahRows: report.rumah,
+        targetRows: report.target,
+        tanggalSurat,
+        guruNama: resolvedGuru.nama || '',
+        guruNip: resolvedGuru.nip || '',
+        ttdGuruDataUrl: ttdGuruDataUrl || '',
+        fileName: `Laporan_SIKHA_MI_${fileSlug}.docx`,
+      });
+    } catch (err) {
+      setError(formatAppError(err, 'Gagal membuat dokumen Word (.docx).'));
+    } finally {
+      setExportingWord(false);
+    }
+  };
+
   const exportPDF = async () => {
     setExportingPdf(true);
     setError('');
@@ -1029,6 +1074,15 @@ export const LaporanView: React.FC<LaporanViewProps> = ({ user, pengaturan }) =>
           >
             <FileSpreadsheet className="w-4 h-4" />
             Ekspor Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            disabled={exportingWord}
+            onClick={exportWord}
+            className="inline-flex items-center gap-2 rounded-lg border border-blue-700 bg-white px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-60 cursor-pointer"
+          >
+            <FileText className="w-4 h-4" />
+            {exportingWord ? 'Menyiapkan Word...' : 'Unduh Word (.docx)'}
           </button>
           <button
             type="button"
