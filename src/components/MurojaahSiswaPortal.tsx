@@ -20,7 +20,6 @@ interface MurojaahSiswaPortalProps {
   initialKelasId?: string;
   isModal?: boolean;
   user?: AuthUser;
-  onBackToLogin: () => void;
 }
 
 export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
@@ -28,7 +27,6 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   initialKelasId,
   isModal,
   user,
-  onBackToLogin,
 }) => {
   const [kelases, setKelases] = useState<KelasItem[]>([]);
   const [siswas, setSiswas] = useState<SiswaItem[]>([]);
@@ -292,20 +290,13 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
               </div>
               <h3 className="text-lg font-bold text-emerald-950">Laporan Berhasil Terkirim!</h3>
               <p className="text-sm text-emerald-900 leading-relaxed">{successMsg}</p>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <div className="flex items-center justify-center pt-2">
                 <button
                   type="button"
                   onClick={() => setSuccessMsg('')}
-                  className="rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer w-full sm:w-auto"
+                  className="rounded-lg bg-emerald-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer w-full sm:w-auto"
                 >
                   Kirim Murojaah Lagi
-                </button>
-                <button
-                  type="button"
-                  onClick={onBackToLogin}
-                  className="rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer w-full sm:w-auto"
-                >
-                  Kembali ke Portal Login Utama
                 </button>
               </div>
             </div>
@@ -501,14 +492,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
                 />
               </div>
 
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={onBackToLogin}
-                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-                >
-                  &larr; Kembali ke Login Guru / Admin
-                </button>
+              <div className="flex items-center justify-end pt-3 border-t border-slate-200">
                 <button
                   type="submit"
                   disabled={submitting}

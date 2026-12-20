@@ -16,7 +16,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../firebase';
 import type {
   AuthStatus,
   AuthUser,
@@ -233,38 +233,74 @@ export async function fetchPublicAuthStatus(): Promise<AuthStatus> {
   };
 }
 
+const PENGATURAN_CACHE_KEY = 'sikha_pengaturan_cache';
+
+function readCachedPengaturan(): Record<string, string> | null {
+  try {
+    const raw = localStorage.getItem(PENGATURAN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedPengaturan(cfg: Record<string, string>): void {
+  try {
+    localStorage.setItem(PENGATURAN_CACHE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export async function fetchPengaturanMap(): Promise<Record<string, string>> {
   const path = 'pengaturan/app_config';
-  try {
-    const snap = await getDoc(doc(db, 'pengaturan', 'app_config'));
-    if (!snap.exists()) {
-      return { ...DEFAULT_PENGATURAN };
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const snap = await getDoc(doc(db, 'pengaturan', 'app_config'));
+      if (!snap.exists()) {
+        return { ...DEFAULT_PENGATURAN };
+      }
+      const d = snap.data();
+      const result: Record<string, string> = {
+        nama_instansi: String(d.nama_instansi ?? DEFAULT_PENGATURAN.nama_instansi),
+        alamat_instansi: String(d.alamat_instansi ?? DEFAULT_PENGATURAN.alamat_instansi),
+        kepala_madrasah: String(d.kepala_madrasah ?? DEFAULT_PENGATURAN.kepala_madrasah),
+        nip_kepala_madrasah: String(d.nip_kepala_madrasah ?? ''),
+        kota_surat: String(d.kota_surat ?? DEFAULT_PENGATURAN.kota_surat),
+        tahun_pelajaran_aktif: String(d.tahun_pelajaran_aktif ?? DEFAULT_PENGATURAN.tahun_pelajaran_aktif),
+        semester_aktif: String(d.semester_aktif ?? DEFAULT_PENGATURAN.semester_aktif),
+        max_audio_mb: String(d.max_audio_mb ?? DEFAULT_PENGATURAN.max_audio_mb),
+        catatan_pengumuman: String(d.catatan_pengumuman ?? DEFAULT_PENGATURAN.catatan_pengumuman),
+        logo_url: String(d.logo_url ?? ''),
+        login_image_url: String(d.login_image_url ?? ''),
+        kop_logo_kiri_url: String(d.kop_logo_kiri_url ?? ''),
+        kop_logo_kanan_url: String(d.kop_logo_kanan_url ?? ''),
+        ttd_kepala_url: String(d.ttd_kepala_url ?? ''),
+        kop_dokumen: String(d.kop_dokumen ?? DEFAULT_PENGATURAN.kop_dokumen),
+      };
+      writeCachedPengaturan(result);
+      return result;
+    } catch (err) {
+      if (isFirestoreOfflineError(err)) {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 800 * attempt));
+          continue;
+        }
+        return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
+      }
+      if (auth.currentUser) {
+        handleFirestoreError(err, OperationType.GET, path);
+      }
+      return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
     }
-    const d = snap.data();
-    return {
-      nama_instansi: String(d.nama_instansi ?? DEFAULT_PENGATURAN.nama_instansi),
-      alamat_instansi: String(d.alamat_instansi ?? DEFAULT_PENGATURAN.alamat_instansi),
-      kepala_madrasah: String(d.kepala_madrasah ?? DEFAULT_PENGATURAN.kepala_madrasah),
-      nip_kepala_madrasah: String(d.nip_kepala_madrasah ?? ''),
-      kota_surat: String(d.kota_surat ?? DEFAULT_PENGATURAN.kota_surat),
-      tahun_pelajaran_aktif: String(d.tahun_pelajaran_aktif ?? DEFAULT_PENGATURAN.tahun_pelajaran_aktif),
-      semester_aktif: String(d.semester_aktif ?? DEFAULT_PENGATURAN.semester_aktif),
-      max_audio_mb: String(d.max_audio_mb ?? DEFAULT_PENGATURAN.max_audio_mb),
-      catatan_pengumuman: String(d.catatan_pengumuman ?? DEFAULT_PENGATURAN.catatan_pengumuman),
-      logo_url: String(d.logo_url ?? ''),
-      login_image_url: String(d.login_image_url ?? ''),
-      kop_logo_kiri_url: String(d.kop_logo_kiri_url ?? ''),
-      kop_logo_kanan_url: String(d.kop_logo_kanan_url ?? ''),
-      ttd_kepala_url: String(d.ttd_kepala_url ?? ''),
-      kop_dokumen: String(d.kop_dokumen ?? DEFAULT_PENGATURAN.kop_dokumen),
-    };
-  } catch (err) {
-    // Public login screen should gracefully fall back if offline/denied
-    if (auth.currentUser) {
-      handleFirestoreError(err, OperationType.GET, path);
-    }
-    return { ...DEFAULT_PENGATURAN };
   }
+  return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
 }
 
 export async function savePengaturanMap(
@@ -462,18 +498,76 @@ async function seedDefaultCurriculumAndClassesOnce(): Promise<void> {
 
 // ==================== AUTH & USERS ====================
 
+const USER_CACHE_PREFIX = 'sikha_user_profile_';
+
+function readCachedUserProfile(uid: string): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(`${USER_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthUser>;
+    if (parsed && parsed.uid === uid && parsed.role) {
+      return parsed as AuthUser;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedUserProfile(profile: AuthUser): void {
+  try {
+    localStorage.setItem(`${USER_CACHE_PREFIX}${profile.uid}`, JSON.stringify(profile));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthUser> {
   const email = (fbUser.email || '').toLowerCase();
   const userPath = `users/${fbUser.uid}`;
+  const userRef = doc(db, 'users', fbUser.uid);
+
+  let snap;
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      snap = await getDoc(userRef);
+      break;
+    } catch (err) {
+      if (isFirestoreOfflineError(err)) {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 900 * attempt));
+          continue;
+        }
+        const cached = readCachedUserProfile(fbUser.uid);
+        if (cached) {
+          return cached;
+        }
+        if (email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified) {
+          return {
+            id: fbUser.uid,
+            uid: fbUser.uid,
+            email,
+            nama_lengkap: clip(fbUser.displayName || 'Administrator Madrasah', 120),
+            role: 'ADMIN',
+            aktif: true,
+            guru_id: null,
+            siswa_id: null,
+          };
+        }
+        throw new Error(
+          'Koneksi ke Firestore sedang terputus. Periksa jaringan internet lalu muat ulang halaman.'
+        );
+      }
+      handleFirestoreError(err, OperationType.GET, userPath);
+    }
+  }
 
   try {
-    const userRef = doc(db, 'users', fbUser.uid);
-    const snap = await getDoc(userRef);
-
-    if (snap.exists()) {
+    if (snap && snap.exists()) {
       const d = snap.data();
       let guruId = (d.guru_id as string | null) ?? null;
-      let role = (d.role as UserRole) || 'SISWA';
+      const role = (d.role as UserRole) || 'SISWA';
       if (role === 'GURU' && !guruId && email) {
         try {
           const gQuery = query(collection(db, 'guru'), where('email', '==', email), limit(1));
@@ -494,8 +588,13 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
         guru_id: guruId,
         siswa_id: (d.siswa_id as string | null) ?? null,
       };
+      writeCachedUserProfile(authUser);
       if (authUser.role === 'ADMIN' && authUser.aktif) {
-        await seedDefaultCurriculumAndClassesOnce();
+        try {
+          await seedDefaultCurriculumAndClassesOnce();
+        } catch {
+          // Do not block sign-in if optional seeding fails transiently
+        }
       }
       return authUser;
     }
@@ -514,7 +613,9 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      await seedDefaultCurriculumAndClassesOnce();
+      try {
+        await seedDefaultCurriculumAndClassesOnce();
+      } catch {}
       const adminUser: AuthUser = {
         id: fbUser.uid,
         uid: fbUser.uid,
@@ -525,13 +626,16 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
         guru_id: null,
         siswa_id: null,
       };
-      await writeActivityLog({
-        user: adminUser,
-        aksi: 'SETUP_ADMIN_FIREBASE',
-        entitas: 'users',
-        entitasId: fbUser.uid,
-        detail: 'Inisialisasi akun Administrator utama di Firebase Firestore',
-      });
+      writeCachedUserProfile(adminUser);
+      try {
+        await writeActivityLog({
+          user: adminUser,
+          aksi: 'SETUP_ADMIN_FIREBASE',
+          entitas: 'users',
+          entitasId: fbUser.uid,
+          detail: 'Inisialisasi akun Administrator utama di Firebase Firestore',
+        });
+      } catch {}
       return adminUser;
     }
 
@@ -576,8 +680,11 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
         guru_id: (inv.guru_id as string | null) ?? null,
         siswa_id: (inv.siswa_id as string | null) ?? null,
       };
+      writeCachedUserProfile(authUser);
       if (authUser.role === 'ADMIN' && authUser.aktif) {
-        await seedDefaultCurriculumAndClassesOnce();
+        try {
+          await seedDefaultCurriculumAndClassesOnce();
+        } catch {}
       }
       return authUser;
     }
@@ -595,7 +702,7 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return {
+    const newUser: AuthUser = {
       id: fbUser.uid,
       uid: fbUser.uid,
       email,
@@ -605,7 +712,16 @@ export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthU
       guru_id: null,
       siswa_id: null,
     };
+    writeCachedUserProfile(newUser);
+    return newUser;
   } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      const cached = readCachedUserProfile(fbUser.uid);
+      if (cached) return cached;
+      throw new Error(
+        'Koneksi ke Firestore sedang terputus. Periksa jaringan internet lalu muat ulang halaman.'
+      );
+    }
     handleFirestoreError(err, OperationType.WRITE, userPath);
   }
 }

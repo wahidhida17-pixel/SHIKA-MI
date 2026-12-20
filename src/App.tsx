@@ -39,10 +39,10 @@ const THEME_MAP: Record<string, { primary: string; hover: string }> = {
 
 export default function App() {
   const initialSearchParams = new URLSearchParams(window.location.search);
-  const [isStudentPortal, setIsStudentPortal] = useState(
+  const [isStudentPortal] = useState(
     () => initialSearchParams.get('portal') === 'siswa'
   );
-  const [portalKelasId, setPortalKelasId] = useState(
+  const [portalKelasId] = useState(
     () => initialSearchParams.get('kelas_id') || ''
   );
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -249,11 +249,6 @@ export default function App() {
         <MurojaahSiswaPortal
           authStatus={authStatus}
           initialKelasId={portalKelasId || undefined}
-          onBackToLogin={() => {
-            window.history.replaceState({}, '', window.location.pathname);
-            setPortalKelasId('');
-            setIsStudentPortal(false);
-          }}
         />
         <OfflineIndicator />
       </>

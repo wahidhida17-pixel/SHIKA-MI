@@ -181,7 +181,6 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
                 initialKelasId={selectedKelasId}
                 isModal={true}
                 user={user}
-                onBackToLogin={() => setShowPreviewModal(false)}
               />
             </div>
           </div>
