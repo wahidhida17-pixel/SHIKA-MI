@@ -14,6 +14,7 @@ import type { AuthStatus, AuthUser, HafalanCategory, KelasItem, MasterHafalanIte
 import { AudioRecorder } from './AudioRecorder';
 import { uploadPrivateAudio } from '../lib/api';
 import { AppLogo } from './AppLogo';
+import { getClassUniqueCode, resolveKelasFromQuery } from '../lib/qrUtils';
 
 interface MurojaahSiswaPortalProps {
   authStatus: AuthStatus;
@@ -69,17 +70,15 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       .then(([kData, sData, mData]) => {
         if (!cancelled) {
           const urlParams = new URLSearchParams(window.location.search);
+          const qKelas = urlParams.get('kelas');
           const qKelasId = initialKelasId || urlParams.get('kelas_id');
-          let activeKelases = kData;
-          if (qKelasId) {
-            const matched = kData.filter((k) => k.id === qKelasId);
-            if (matched.length > 0) activeKelases = matched;
-          }
+          const matchedKelas = resolveKelasFromQuery(kData, qKelas, qKelasId);
+          const activeKelases = matchedKelas ? [matchedKelas] : kData;
           setKelases(activeKelases);
           setSiswas(sData.filter((s) => s.aktif !== false));
           setMasters(mData);
-          if (qKelasId && activeKelases.some((k) => k.id === qKelasId)) {
-            setKelasIdInput(qKelasId);
+          if (matchedKelas) {
+            setKelasIdInput(matchedKelas.id);
           } else if (activeKelases.length > 0) {
             setKelasIdInput(activeKelases[0].id);
           }
@@ -107,11 +106,11 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   useEffect(() => {
     if (initialKelasId) {
-      const matched = kelases.filter((k) => k.id === initialKelasId);
-      if (matched.length > 0) {
-        setKelases(matched);
+      const matched = resolveKelasFromQuery(kelases, initialKelasId, initialKelasId);
+      if (matched) {
+        setKelases([matched]);
+        setKelasIdInput(matched.id);
       }
-      setKelasIdInput(initialKelasId);
     }
   }, [initialKelasId]);
 
@@ -264,10 +263,18 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
               fallbackClassName="w-14 h-14 rounded-xl bg-emerald-800 text-amber-300 flex items-center justify-center shrink-0"
               iconClassName="w-6 h-6"
             />
-            <div>
-              <p className="text-sm font-semibold tracking-wide text-amber-300 uppercase">
-                Portal Murojaah Mandiri Siswa
-              </p>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold tracking-wide text-amber-300 uppercase">
+                  Portal Murojaah Mandiri Siswa
+                  {selectedKelasObj ? ` — Kelas ${selectedKelasObj.nama_kelas}` : ''}
+                </p>
+                {selectedKelasObj && (
+                  <span className="inline-flex items-center rounded-md bg-emerald-800/90 border border-amber-300/40 px-2 py-0.5 font-mono text-[11px] font-bold tracking-wider text-amber-200">
+                    Kode Kelas: {getClassUniqueCode(selectedKelasObj)}
+                  </span>
+                )}
+              </div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 {authStatus.namaInstansi}
               </h1>

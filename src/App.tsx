@@ -43,7 +43,7 @@ export default function App() {
     () => initialSearchParams.get('portal') === 'siswa'
   );
   const [portalKelasId] = useState(
-    () => initialSearchParams.get('kelas_id') || ''
+    () => initialSearchParams.get('kelas') || initialSearchParams.get('kelas_id') || ''
   );
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);

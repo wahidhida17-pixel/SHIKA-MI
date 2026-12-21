@@ -1,8 +1,15 @@
 import React, { useEffect, useState, useRef } from 'react';
 import QRCode from 'qrcode';
-import { BookOpen, Copy, Check, Eye, ExternalLink, QrCode, Filter, Users, UserPlus } from 'lucide-react';
+import { Copy, Check, Download, ExternalLink, QrCode, Users, UserPlus } from 'lucide-react';
 import { formatAppError } from '../lib/api';
 import { fetchKelasList, fetchSiswaList, saveSiswa } from '../lib/firestoreService';
+import {
+  copyTextSafe,
+  downloadQrPosterPng,
+  getClassPortalSlug,
+  getClassPortalUrl,
+  getClassUniqueCode,
+} from '../lib/qrUtils';
 import type { AuthUser, KelasItem, SiswaItem } from '../types';
 
 interface KelasGuruViewProps {
@@ -17,6 +24,7 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
   const [showAddStudent, setShowAddStudent] = useState(false);
 
   // New student form
@@ -64,30 +72,43 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
     return false;
   });
 
-  const getPortalUrl = (kelasId: string) => {
-    return `${window.location.origin}${window.location.pathname}?portal=siswa&kelas_id=${encodeURIComponent(kelasId)}`;
+  useEffect(() => {
+    if (!selectedKelasObj) return;
+    const canvas = canvasRefs.current[selectedKelasObj.id];
+    if (canvas) {
+      const url = getClassPortalUrl(selectedKelasObj);
+      QRCode.toCanvas(canvas, url, {
+        width: 150,
+        margin: 2,
+        errorCorrectionLevel: 'H',
+        color: { dark: '#064e3b', light: '#ffffff' },
+      }).catch(() => {});
+    }
+  }, [kelases, selectedKelasId]);
+
+  const handleCopyLink = async (kelas: KelasItem) => {
+    const url = getClassPortalUrl(kelas);
+    const ok = await copyTextSafe(url);
+    if (ok) {
+      setCopiedId(kelas.id);
+      setTimeout(() => setCopiedId(null), 2500);
+    }
   };
 
-  useEffect(() => {
-    kelases.forEach((k) => {
-      const canvas = canvasRefs.current[k.id];
-      if (canvas) {
-        const url = getPortalUrl(k.id);
-        QRCode.toCanvas(canvas, url, {
-          width: 140,
-          margin: 2,
-          color: { dark: '#064e3b', light: '#ffffff' },
-        }).catch(() => {});
-      }
-    });
-  }, [kelases]);
-
-  const handleCopyLink = (kelasId: string) => {
-    const url = getPortalUrl(kelasId);
-    navigator.clipboard.writeText(url).then(() => {
-      setCopiedId(kelasId);
-      setTimeout(() => setCopiedId(null), 2500);
-    });
+  const handleDownloadQr = async (kelas: KelasItem) => {
+    setDownloadingQrId(kelas.id);
+    try {
+      await downloadQrPosterPng({
+        url: getClassPortalUrl(kelas),
+        kelasLabel: `Kelas ${kelas.nama_kelas}`,
+        kodeUnik: getClassUniqueCode(kelas),
+        fileName: `QR_Murojaah_${getClassPortalSlug(kelas)}.png`,
+      });
+    } catch {
+      setError('Gagal mengunduh gambar QR Code.');
+    } finally {
+      setDownloadingQrId(null);
+    }
   };
 
   const handleAddStudent = async (e: React.FormEvent) => {
@@ -208,27 +229,35 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
                 <span className="text-[10px] font-bold text-emerald-900 mt-2">
                   QR Kelas {selectedKelasObj.nama_kelas}
                 </span>
+                <span className="text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5 mt-1">
+                  Kode: {getClassUniqueCode(selectedKelasObj)}
+                </span>
               </div>
               <div className="w-full space-y-3">
                 <div>
-                  <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-2">
-                    <QrCode className="w-4 h-4 text-emerald-700" />
-                    Link Murojaah Mandiri Kelas {selectedKelasObj.nama_kelas}
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-2">
+                      <QrCode className="w-4 h-4 text-emerald-700" />
+                      Link Unik Murojaah Kelas {selectedKelasObj.nama_kelas}
+                    </h3>
+                    <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-100/80 px-2.5 py-0.5 rounded-md">
+                      {getClassUniqueCode(selectedKelasObj)}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Bagikan QR code atau link ini kepada wali murid / siswa Kelas {selectedKelasObj.nama_kelas}. Siswa cukup membuka link, memilih nama mereka dari daftar, dan mengirim laporan beserta rekaman suara.
+                    Bagikan QR code atau link unik ini khusus kepada wali murid / siswa Kelas {selectedKelasObj.nama_kelas}. Siswa cukup memilih nama mereka dari daftar dan mengirim laporan beserta rekaman suara tanpa login email.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
                     readOnly
-                    value={getPortalUrl(selectedKelasObj.id)}
+                    value={getClassPortalUrl(selectedKelasObj)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-800 select-all"
                   />
                   <button
                     type="button"
-                    onClick={() => handleCopyLink(selectedKelasObj.id)}
+                    onClick={() => handleCopyLink(selectedKelasObj)}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer shrink-0"
                   >
                     {copiedId === selectedKelasObj.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -236,8 +265,17 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={downloadingQrId === selectedKelasObj.id}
+                    onClick={() => handleDownloadQr(selectedKelasObj)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingQrId === selectedKelasObj.id ? 'Menyiapkan QR...' : 'Unduh QR Code (PNG)'}
+                  </button>
                   <a
-                    href={getPortalUrl(selectedKelasObj.id)}
+                    href={getClassPortalUrl(selectedKelasObj)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
