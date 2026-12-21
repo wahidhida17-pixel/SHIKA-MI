@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { BookOpen, ShieldCheck, Sparkles, CheckCircle2 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import { BookOpen, ShieldCheck, Sparkles, CheckCircle2, Mail, Lock, User, Eye, EyeOff } from 'lucide-react';
+import { sbSignInWithPassword, sbSignUp } from '../lib/supabase';
 import type { AuthStatus } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppLogo } from './AppLogo';
@@ -11,22 +10,52 @@ interface AuthScreenProps {
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus }) => {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [heroError, setHeroError] = useState(false);
 
-  const handleGoogleSignIn = async () => {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
+    setNotice('');
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Masukkan alamat email yang valid.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Kata sandi minimal 6 karakter.');
+      return;
+    }
+    if (mode === 'signup' && fullName.trim().length < 2) {
+      setError('Masukkan nama lengkap Anda.');
+      return;
+    }
+
     setLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      if (msg.includes('popup-closed-by-user')) {
-        setError('Jendela login Google ditutup sebelum selesai. Silakan coba lagi.');
+      if (mode === 'login') {
+        await sbSignInWithPassword(cleanEmail, password);
       } else {
-        setError(msg);
+        const res = await sbSignUp(cleanEmail, password, fullName.trim());
+        if (res.needsEmailConfirmation) {
+          setNotice(
+            'Pendaftaran berhasil! Silakan cek kotak masuk email Anda untuk konfirmasi sebelum masuk (atau matikan opsi "Confirm email" di Supabase Auth).'
+          );
+          setMode('login');
+          setPassword('');
+        }
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal melakukan autentikasi.';
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -36,7 +65,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus }) => {
     <div className="min-h-screen bg-slate-900 flex flex-col lg:flex-row">
       {/* Left Architectural Brand & Showcase Panel */}
       <div className="lg:w-1/2 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-950 text-white relative overflow-hidden flex flex-col justify-between p-8 sm:p-12 lg:p-16">
-        {/* Decorative background blur blobs */}
         <div className="absolute -top-32 -left-32 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
 
@@ -103,58 +131,159 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus }) => {
           <span aria-hidden="true">·</span>
           <span>Semester {authStatus.semesterAktif}</span>
           <span aria-hidden="true">·</span>
-          <span className="text-amber-300 font-semibold">Cloud Realtime Sync</span>
+          <span className="text-amber-300 font-semibold">Supabase Cloud Database</span>
         </div>
       </div>
 
-      {/* Right Google Authentication Panel */}
+      {/* Right Authentication Panel */}
       <div className="lg:w-1/2 flex items-center justify-center p-6 sm:p-12 lg:p-16 bg-white dark:bg-slate-900">
-        <div className="w-full max-w-md space-y-8">
+        <div className="w-full max-w-md space-y-6">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1 rounded-full border border-emerald-200 dark:border-emerald-800 mb-4">
               <ShieldCheck className="w-4 h-4 text-amber-600" />
-              <span>Autentikasi Aman &amp; Terpusat</span>
+              <span>Autentikasi Supabase Aman</span>
             </div>
             <h2 className="text-3xl font-black text-slate-900 dark:text-slate-100 tracking-tight">
-              Selamat Datang
+              {mode === 'login' ? 'Selamat Datang' : 'Daftar Akun Baru'}
             </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Masuk menggunakan akun Google resmi madrasah Anda untuk mengakses portal Administrator, Guru Tahfidz, atau Siswa.
+              {mode === 'login'
+                ? 'Masuk dengan email dan kata sandi untuk mengakses portal Administrator, Guru Tahfidz, atau Siswa.'
+                : 'Buat akun baru menggunakan email yang telah didaftarkan oleh Administrator Madrasah.'}
             </p>
           </div>
 
+          <div className="grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError('');
+                setNotice('');
+              }}
+              className={`rounded-lg py-2 text-xs font-bold transition-all cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              Masuk
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signup');
+                setError('');
+                setNotice('');
+              }}
+              className={`rounded-lg py-2 text-xs font-bold transition-all cursor-pointer ${
+                mode === 'signup'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              Daftar Akun
+            </button>
+          </div>
+
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 dark:bg-red-950/40 px-4 py-3.5 text-sm text-red-700 dark:text-red-300 shadow-xs" role="alert">
+            <div
+              className="rounded-xl border border-red-200 bg-red-50 dark:bg-red-950/40 px-4 py-3.5 text-xs text-red-700 dark:text-red-300 shadow-xs whitespace-pre-wrap break-all font-mono leading-relaxed max-h-56 overflow-y-auto"
+              role="alert"
+            >
               {error}
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={loading}
-            className="w-full flex items-center justify-center gap-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-5 py-4 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700/80 hover:border-emerald-600 disabled:opacity-60 transition-all shadow-sm hover:shadow-md cursor-pointer"
-          >
-            <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-              />
-            </svg>
-            <span>{loading ? 'Menghubungkan ke Google...' : 'Masuk dengan Akun Google'}</span>
-          </button>
+          {notice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3.5 text-sm text-emerald-800 dark:text-emerald-300 shadow-xs" role="status">
+              {notice}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'signup' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300" htmlFor="auth-name">
+                  Nama Lengkap
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-name"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Contoh: Ustadz Muhammad Yusuf"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-10 pr-4 py-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300" htmlFor="auth-email">
+                Alamat Email
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="nama@email.com"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-10 pr-4 py-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300" htmlFor="auth-password">
+                Kata Sandi
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-10 pr-11 py-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 px-5 py-3.5 text-sm font-bold text-white shadow-sm hover:shadow-md transition-all cursor-pointer"
+            >
+              {loading
+                ? mode === 'login'
+                  ? 'Memeriksa Akun...'
+                  : 'Mendaftarkan Akun...'
+                : mode === 'login'
+                ? 'Masuk ke Dashboard'
+                : 'Daftar Sekarang'}
+            </button>
+          </form>
 
           <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-5 space-y-2 text-xs text-emerald-950 dark:text-emerald-200 leading-relaxed shadow-xs">
             <p className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
@@ -162,7 +291,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ authStatus }) => {
               <span>Fitur Unggulan SIKHA MI:</span>
             </p>
             <p className="text-slate-700 dark:text-slate-300">
-              Pencatatan setoran hafalan Al-Qur'an &amp; Fashohati, kontrol murojaah harian dengan rekaman suara, buku penghubung digital dengan cetak PDF, serta sinkronisasi kelas yang akurat.
+              Pencatatan setoran hafalan Al-Qur'an &amp; Fashohati, kontrol murojaah harian dengan rekaman suara, buku penghubung digital dengan cetak PDF/Word, serta sinkronisasi kelas yang akurat.
             </p>
           </div>
         </div>

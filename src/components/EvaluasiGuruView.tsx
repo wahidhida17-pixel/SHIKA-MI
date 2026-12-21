@@ -100,13 +100,13 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
     setItems((prev) =>
       prev.map((row) =>
         row.id === item.id
-          ? { ...row, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+          ? { ...row, audio_id: null, audio_url: null, audio_mime: null, audio_size: null, audio_durasi: null }
           : row
       )
     );
     setSelectedItem((prev) =>
       prev && prev.id === item.id
-        ? { ...prev, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+        ? { ...prev, audio_id: null, audio_url: null, audio_mime: null, audio_size: null, audio_durasi: null }
         : prev
     );
     setNotice(`Rekaman suara ${item.nama_siswa || 'siswa'} berhasil dihapus.`);
@@ -216,6 +216,7 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
                         <PrivateAudioPlayer
                           audioId={item.audio_id}
                           laporanId={item.id}
+                          audioUrl={item.audio_url}
                           audioMime={item.audio_mime}
                           downloadFileName={`Rekaman_${item.nama_siswa || 'Siswa'}_${item.judul_hafalan || 'Hafalan'}_${item.tanggal}`}
                           onDeleteAudio={() => handleDeleteAudioOnly(item)}
@@ -300,6 +301,7 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
                   <PrivateAudioPlayer
                     audioId={selectedItem.audio_id}
                     laporanId={selectedItem.id}
+                    audioUrl={selectedItem.audio_url}
                     audioMime={selectedItem.audio_mime}
                     downloadFileName={`Rekaman_${selectedItem.nama_siswa || 'Siswa'}_${selectedItem.judul_hafalan || 'Hafalan'}_${selectedItem.tanggal}`}
                     onDeleteAudio={() => handleDeleteAudioOnly(selectedItem)}

@@ -38,7 +38,7 @@ export const LogsView: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-slate-900">Log Aktivitas Keamanan</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Catatan audit akses pengguna, perubahan data induk, setoran, dan evaluasi guru di Firestore.
+            Catatan audit akses pengguna, perubahan data induk, setoran, dan evaluasi guru di Supabase.
           </p>
         </div>
         <button
@@ -195,7 +195,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ user, onUpdatePe
     setError('');
     try {
       await savePengaturanMap(settings, user);
-      setNotice('Pengaturan aplikasi dan kop surat resmi berhasil disimpan ke Firestore.');
+      setNotice('Pengaturan aplikasi dan kop surat resmi berhasil disimpan ke Supabase.');
       if (onUpdatePengaturan) {
         onUpdatePengaturan(settings);
       }
@@ -213,7 +213,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ user, onUpdatePe
     try {
       const res = await seedSampleSchoolData(user);
       setNotice(
-        `Berhasil memuat ${res.guruCount} guru tahfidz dan ${res.siswaCount} siswa contoh ke Firestore.`
+        `Berhasil memuat ${res.guruCount} guru tahfidz dan ${res.siswaCount} siswa contoh ke Supabase.`
       );
     } catch (err) {
       setError(formatAppError(err, 'Gagal memuat data contoh.'));
@@ -661,7 +661,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({ user, onUpdatePe
           <span>Muat Data Contoh Guru &amp; Siswa (Jika Belum Ada Data)</span>
         </div>
         <p className="text-xs text-slate-600">
-          Menambahkan 2 guru tahfidz dan 4 siswa contoh kelas 1–6 beserta target, setoran sekolah, dan laporan rumah awal di Firestore. Untuk login guru/siswa, undang email Google mereka di menu Manajemen Pengguna.
+          Menambahkan 2 guru tahfidz dan 4 siswa contoh kelas 1–6 beserta target, setoran sekolah, dan laporan rumah awal di Supabase. Untuk login guru/siswa, undang email mereka di menu Manajemen Pengguna.
         </p>
         <div>
           <button

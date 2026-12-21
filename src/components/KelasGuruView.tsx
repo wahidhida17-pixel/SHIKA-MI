@@ -1,8 +1,14 @@
 import React, { useEffect, useState, useRef } from 'react';
 import QRCode from 'qrcode';
-import { Copy, Check, Download, ExternalLink, QrCode, Users, UserPlus } from 'lucide-react';
+import { Copy, Check, Download, ExternalLink, ListChecks, QrCode, Users, UserPlus } from 'lucide-react';
 import { formatAppError } from '../lib/api';
-import { fetchKelasList, fetchSiswaList, saveSiswa } from '../lib/firestoreService';
+import {
+  fetchKelasList,
+  fetchMasterHafalanList,
+  fetchSiswaList,
+  saveSiswa,
+} from '../lib/firestoreService';
+import { MurojaahMateriConfigModal } from './MurojaahMateriConfigModal';
 import {
   copyTextSafe,
   downloadQrPosterPng,
@@ -10,7 +16,7 @@ import {
   getClassPortalUrl,
   getClassUniqueCode,
 } from '../lib/qrUtils';
-import type { AuthUser, KelasItem, SiswaItem } from '../types';
+import type { AuthUser, KelasItem, MasterHafalanItem, SiswaItem } from '../types';
 
 interface KelasGuruViewProps {
   user: AuthUser;
@@ -19,6 +25,7 @@ interface KelasGuruViewProps {
 export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
   const [kelases, setKelases] = useState<KelasItem[]>([]);
   const [siswas, setSiswas] = useState<SiswaItem[]>([]);
+  const [masters, setMasters] = useState<MasterHafalanItem[]>([]);
   const [selectedKelasId, setSelectedKelasId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -26,6 +33,7 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
   const [showAddStudent, setShowAddStudent] = useState(false);
+  const [showMateriModal, setShowMateriModal] = useState(false);
 
   // New student form
   const [newNama, setNewNama] = useState('');
@@ -42,12 +50,14 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
     setLoading(true);
     setError('');
     try {
-      const [kData, sData] = await Promise.all([
+      const [kData, sData, mData] = await Promise.all([
         fetchKelasList(user),
         fetchSiswaList(user),
+        fetchMasterHafalanList().catch(() => [] as MasterHafalanItem[]),
       ]);
       setKelases(kData);
       setSiswas(sData);
+      setMasters(mData.filter((m) => m.aktif !== false));
       if (kData.length > 0 && !selectedKelasId) {
         setSelectedKelasId(kData[0].id);
       }
@@ -264,6 +274,57 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
                     {copiedId === selectedKelasObj.id ? 'Tersalin!' : 'Salin Link'}
                   </button>
                 </div>
+                {/* Per-class assigned surah summary */}
+                <div className="rounded-lg border border-emerald-200/80 bg-white/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                      <ListChecks className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>
+                        {(selectedKelasObj.murojaah_master_ids?.length || 0) > 0
+                          ? `Surat Setoran Ditentukan (${selectedKelasObj.murojaah_master_ids!.length} materi)`
+                          : 'Surat Setoran: Semua Surat & Jilid'}
+                      </span>
+                    </div>
+                    {(selectedKelasObj.murojaah_master_ids?.length || 0) > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {masters
+                          .filter((m) => selectedKelasObj.murojaah_master_ids?.includes(m.id))
+                          .slice(0, 6)
+                          .map((m) => (
+                            <span
+                              key={m.id}
+                              className="inline-flex rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900"
+                            >
+                              {m.judul}
+                            </span>
+                          ))}
+                        {(selectedKelasObj.murojaah_master_ids?.length || 0) > 6 && (
+                          <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            +{selectedKelasObj.murojaah_master_ids!.length - 6} lainnya
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        Pilih surat/jilid yang wajib disetorkan siswa sebelum link ini dibagikan.
+                      </p>
+                    )}
+                    {selectedKelasObj.murojaah_catatan && (
+                      <p className="text-[11px] text-slate-600 italic truncate">
+                        Pesan guru: &ldquo;{selectedKelasObj.murojaah_catatan}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMateriModal(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <ListChecks className="w-3.5 h-3.5" />
+                    Atur Surat Setoran
+                  </button>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -463,6 +524,27 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
             </form>
           </div>
         </div>
+      )}
+
+      {showMateriModal && selectedKelasObj && (
+        <MurojaahMateriConfigModal
+          kelas={selectedKelasObj}
+          user={user}
+          masters={masters}
+          onClose={() => setShowMateriModal(false)}
+          onSaved={({ kelasId, murojaah_master_ids, murojaah_catatan }) => {
+            setKelases((prev) =>
+              prev.map((k) =>
+                k.id === kelasId ? { ...k, murojaah_master_ids, murojaah_catatan } : k
+              )
+            );
+            setNotice(
+              murojaah_master_ids.length > 0
+                ? `Pilihan surat murojaah Kelas ${selectedKelasObj.nama_kelas} berhasil disimpan (${murojaah_master_ids.length} materi). Link & QR kelas otomatis terbarui.`
+                : `Pilihan surat murojaah Kelas ${selectedKelasObj.nama_kelas} direset (semua surat & jilid ditampilkan).`
+            );
+          }}
+        />
       )}
     </div>
   );

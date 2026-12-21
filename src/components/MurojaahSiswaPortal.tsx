@@ -1,20 +1,55 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, CheckCircle2, QrCode, Send, Sparkles, UserCheck } from 'lucide-react';
+import { BookOpen, CheckCircle2, QrCode, RotateCcw, Send, Sparkles, UserCheck } from 'lucide-react';
 import { formatAppError } from '../lib/api';
 import {
   createLaporanRumah,
   attachAudioToLaporanRumah,
   fetchKelasList,
   fetchMasterHafalanList,
-  fetchSiswaList,
+  fetchSiswaByKelasForPortal,
   formatMasterOptionLabel,
   getSatuanLabel,
 } from '../lib/firestoreService';
 import type { AuthStatus, AuthUser, HafalanCategory, KelasItem, MasterHafalanItem, SiswaItem } from '../types';
 import { AudioRecorder } from './AudioRecorder';
-import { uploadPrivateAudio } from '../lib/api';
+import { AudioUploadStageError, uploadPrivateAudio } from '../lib/api';
 import { AppLogo } from './AppLogo';
 import { getClassUniqueCode, resolveKelasFromQuery } from '../lib/qrUtils';
+
+const PORTAL_CACHE_TTL_MS = 5 * 60 * 1000;
+const PORTAL_KELAS_CACHE_TTL_MS = 60 * 1000;
+
+function readPortalCache<T>(key: string, ttlMs = PORTAL_CACHE_TTL_MS): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: T };
+    if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < ttlMs && parsed.data) {
+      return parsed.data;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writePortalCache<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+interface PendingAudioRetry {
+  laporanId: string;
+  namaSiswa: string;
+  namaKelas: string;
+  audioBlob: Blob;
+  audioDuration: number;
+  audioMime: string;
+  warning: string;
+}
 
 interface MurojaahSiswaPortalProps {
   authStatus: AuthStatus;
@@ -48,53 +83,66 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioMime, setAudioMime] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitStatus, setSubmitStatus] = useState('');
+  const [pendingAudioRetry, setPendingAudioRetry] = useState<PendingAudioRetry | null>(null);
 
   const [manualNameMode, setManualNameMode] = useState(false);
 
+  const loadKelasSiswaCached = async (kelasId: string): Promise<SiswaItem[]> => {
+    const cacheKey = `sikha_portal_siswa_${kelasId}`;
+    const cached = readPortalCache<SiswaItem[]>(cacheKey);
+    if (cached && cached.length > 0) return cached;
+    const fresh = await fetchSiswaByKelasForPortal(kelasId);
+    writePortalCache(cacheKey, fresh);
+    return fresh;
+  };
+
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      fetchKelasList(isModal ? user : undefined),
-      fetchSiswaList({
-        role: 'ADMIN',
-        id: 'system',
-        uid: 'system',
-        email: 'system@sikhami.local',
-        nama_lengkap: 'System',
-        aktif: true,
-        guru_id: null,
-        siswa_id: null,
-      }),
-      fetchMasterHafalanList(),
-    ])
-      .then(([kData, sData, mData]) => {
-        if (!cancelled) {
-          const urlParams = new URLSearchParams(window.location.search);
-          const qKelas = urlParams.get('kelas');
-          const qKelasId = initialKelasId || urlParams.get('kelas_id');
-          const matchedKelas = resolveKelasFromQuery(kData, qKelas, qKelasId);
-          const activeKelases = matchedKelas ? [matchedKelas] : kData;
-          setKelases(activeKelases);
-          setSiswas(sData.filter((s) => s.aktif !== false));
-          setMasters(mData);
-          if (matchedKelas) {
-            setKelasIdInput(matchedKelas.id);
-          } else if (activeKelases.length > 0) {
-            setKelasIdInput(activeKelases[0].id);
-          }
-          const first = mData.find((m) => m.kategori === selectedCategory) || mData[0];
-          if (first) {
-            setMasterId(first.id);
-            setAyatAkhir(String(first.jumlah_ayat));
-          }
+    const loadInit = async () => {
+      try {
+        const cachedKelas = isModal
+          ? null
+          : readPortalCache<KelasItem[]>('sikha_portal_kelas', PORTAL_KELAS_CACHE_TTL_MS);
+        const cachedMasters = readPortalCache<MasterHafalanItem[]>('sikha_portal_masters');
+
+        const [kData, mData] = await Promise.all([
+          cachedKelas ? Promise.resolve(cachedKelas) : fetchKelasList(isModal ? user : undefined),
+          cachedMasters ? Promise.resolve(cachedMasters) : fetchMasterHafalanList(),
+        ]);
+
+        if (!cachedKelas && !isModal) writePortalCache('sikha_portal_kelas', kData);
+        if (!cachedMasters) writePortalCache('sikha_portal_masters', mData);
+
+        if (cancelled) return;
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const qKelas = urlParams.get('kelas');
+        const qKelasId = initialKelasId || urlParams.get('kelas_id');
+        const matchedKelas = resolveKelasFromQuery(kData, qKelas, qKelasId);
+        const activeKelases = matchedKelas ? [matchedKelas] : kData;
+        setKelases(activeKelases);
+        setMasters(mData);
+
+        const defaultKelas = matchedKelas || activeKelases[0];
+        if (defaultKelas) {
+          setKelasIdInput(defaultKelas.id);
+          const sData = await loadKelasSiswaCached(defaultKelas.id);
+          if (!cancelled) setSiswas(sData);
         }
-      })
-      .catch((err) => {
+
+        const first = mData.find((m) => m.kategori === selectedCategory) || mData[0];
+        if (first) {
+          setMasterId(first.id);
+          setAyatAkhir(String(first.jumlah_ayat));
+        }
+      } catch (err) {
         if (!cancelled) setError(formatAppError(err, 'Gagal memuat daftar kelas dan materi hafalan.'));
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoadingInit(false);
-      });
+      }
+    };
+    void loadInit();
     return () => {
       cancelled = true;
     };
@@ -102,6 +150,18 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   useEffect(() => {
     setNamaSiswaInput('');
+    if (!kelasIdInput || loadingInit) return;
+    let cancelled = false;
+    loadKelasSiswaCached(kelasIdInput)
+      .then((rows) => {
+        if (!cancelled) setSiswas(rows);
+      })
+      .catch(() => {
+        // fallback to manual name input if class fetch fails transiently
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [kelasIdInput]);
 
   useEffect(() => {
@@ -114,15 +174,43 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
     }
   }, [initialKelasId]);
 
-  const filteredMasters = masters.filter((m) => m.kategori === selectedCategory);
   const selectedKelasObj = kelases.find((k) => k.id === kelasIdInput);
+  const assignedMasterIds = selectedKelasObj?.murojaah_master_ids || [];
+  const availableMasters =
+    assignedMasterIds.length > 0
+      ? masters.filter((m) => assignedMasterIds.includes(m.id))
+      : masters;
+  const effectiveMasters = availableMasters.length > 0 ? availableMasters : masters;
+  const hasQuranCategory = effectiveMasters.some((m) => m.kategori === "Hafalan Al-Qur'an");
+  const hasFashohatiCategory = effectiveMasters.some((m) => m.kategori === 'Fashohati / Jilid Dasar');
+  const filteredMasters = effectiveMasters.filter((m) => m.kategori === selectedCategory);
   const filteredSiswas = siswas.filter(
     (s) => s.kelas_id === kelasIdInput || s.nama_kelas === selectedKelasObj?.nama_kelas
   );
 
+  // Keep selected category and masterId synchronized with the class's configured surahs
+  useEffect(() => {
+    if (effectiveMasters.length === 0) return;
+    const activeInCat = effectiveMasters.filter((m) => m.kategori === selectedCategory);
+    if (activeInCat.length === 0) {
+      const fallback = effectiveMasters[0];
+      setSelectedCategory(fallback.kategori);
+      setMasterId(fallback.id);
+      setAyatAwal('1');
+      setAyatAkhir(String(fallback.jumlah_ayat));
+      return;
+    }
+    if (!activeInCat.some((m) => m.id === masterId)) {
+      const first = activeInCat[0];
+      setMasterId(first.id);
+      setAyatAwal('1');
+      setAyatAkhir(String(first.jumlah_ayat));
+    }
+  }, [kelasIdInput, effectiveMasters.length, assignedMasterIds.join(','), selectedCategory]);
+
   const handleCategoryChange = (cat: HafalanCategory) => {
     setSelectedCategory(cat);
-    const first = masters.find((m) => m.kategori === cat);
+    const first = effectiveMasters.find((m) => m.kategori === cat);
     if (first) {
       setMasterId(first.id);
       setAyatAwal('1');
@@ -132,7 +220,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   const handleMasterChange = (idStr: string) => {
     setMasterId(idStr);
-    const m = masters.find((x) => x.id === idStr);
+    const m = effectiveMasters.find((x) => x.id === idStr);
     if (m) {
       setAyatAwal('1');
       setAyatAkhir(String(m.jumlah_ayat));
@@ -152,13 +240,15 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       setError('Kelas siswa wajib dipilih.');
       return;
     }
-    const master = masters.find((m) => m.id === masterId);
+    const master = effectiveMasters.find((m) => m.id === masterId);
     if (!master) {
       setError('Materi hafalan wajib dipilih.');
       return;
     }
 
     setSubmitting(true);
+    setPendingAudioRetry(null);
+    setSubmitStatus('Menyimpan laporan murojaah...');
     try {
       let targetSiswa = siswas.find(
         (s) =>
@@ -199,42 +289,94 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
         siswa_id: targetSiswa.id,
       };
 
-      const laporanId = await createLaporanRumah(
-        {
-          siswa: targetSiswa,
-          master,
-          jenis_kegiatan: 'Murojaah',
-          tanggal: todayStr,
-          ayat_awal: Number(ayatAwal),
-          ayat_akhir: Number(ayatAkhir),
-          durasi_menit: Number(durasiMenit),
-          catatan_siswa: catatanSiswa
-            ? `[Murojaah Mandiri QR] ${catatanSiswa}`
-            : '[Murojaah Mandiri QR Link]',
-          status_aktivitas: 'Sudah dilaporkan',
-        },
-        systemActor
-      );
+      console.log('[Murojaah] Tahap 1: Simpan laporan ke Supabase laporan_rumah...');
+      let laporanId: string;
+      try {
+        laporanId = await createLaporanRumah(
+          {
+            siswa: targetSiswa,
+            master,
+            jenis_kegiatan: 'Murojaah',
+            tanggal: todayStr,
+            ayat_awal: Number(ayatAwal),
+            ayat_akhir: Number(ayatAkhir),
+            durasi_menit: Number(durasiMenit),
+            catatan_siswa: catatanSiswa
+              ? `[Murojaah Mandiri QR] ${catatanSiswa}`
+              : '[Murojaah Mandiri QR Link]',
+            status_aktivitas: 'Sudah dilaporkan',
+          },
+          systemActor
+        );
+        console.log('[Murojaah] Tahap 1 berhasil, laporanId =', laporanId);
+      } catch (dbLaporanErr) {
+        console.log('[Murojaah] Tahap 1 GAGAL (Supabase laporan_rumah):', dbLaporanErr);
+        const detail = formatAppError(
+          dbLaporanErr,
+          'Tidak dapat menyimpan laporan ke database Supabase.'
+        );
+        setError(`Gagal Simpan Database Supabase (laporan_rumah): ${detail}`);
+        return;
+      }
 
-      let audioWarning = '';
       if (audioBlob) {
         try {
+          console.log('[Murojaah] Tahap 2: Upload audio ke Supabase Storage...');
+          setSubmitStatus('Mengunggah rekaman ke Supabase...');
           const audioMeta = await uploadPrivateAudio(
             laporanId,
             audioBlob,
             audioDuration,
-            audioMime || 'audio/webm'
+            audioMime || 'audio/webm',
+            (statusText) => setSubmitStatus(statusText)
           );
-          await attachAudioToLaporanRumah(laporanId, audioMeta);
+          console.log('[Murojaah] Tahap 3: Tautkan audio_url ke Supabase laporan_rumah...');
+          setSubmitStatus('Menautkan rekaman ke laporan Supabase...');
+          try {
+            await attachAudioToLaporanRumah(laporanId, audioMeta);
+            console.log('[Murojaah] Tahap 3 berhasil!');
+          } catch (attachErr) {
+            console.log('[Murojaah] Tahap 3 GAGAL (Supabase tautan audio):', attachErr);
+            throw new AudioUploadStageError(
+              'SUPABASE_LAPORAN',
+              `Gagal Simpan Database Supabase (tautkan audio_url ke laporan): ${formatAppError(
+                attachErr,
+                'Gagal memperbarui baris laporan.'
+              )}`
+            );
+          }
         } catch (audioErr) {
-          audioWarning = formatAppError(audioErr, 'Rekaman suara gagal dilampirkan.');
+          console.log('[Murojaah] Proses audio GAGAL:', audioErr);
+          let warning: string;
+          if (audioErr instanceof AudioUploadStageError) {
+            warning = audioErr.message;
+          } else {
+            warning = `Gagal Upload Supabase: ${formatAppError(
+              audioErr,
+              'Rekaman suara gagal dikirim.'
+            )}`;
+          }
+          // Preserve recording so student can retry without losing audio or creating duplicate reports
+          setPendingAudioRetry({
+            laporanId,
+            namaSiswa: cleanNama,
+            namaKelas: selectedKelasObj.nama_kelas,
+            audioBlob,
+            audioDuration,
+            audioMime: audioMime || 'audio/webm',
+            warning,
+          });
+          setNamaSiswaInput('');
+          setCatatanSiswa('');
+          setAudioBlob(null);
+          setAudioDuration(0);
+          setAudioMime('');
+          return;
         }
       }
 
       setSuccessMsg(
-        audioWarning
-          ? `Laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil disimpan, namun rekaman suara belum tersimpan (${audioWarning}).`
-          : `Alhamdulillah, laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
+        `Alhamdulillah, laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
       );
       setNamaSiswaInput('');
       setCatatanSiswa('');
@@ -242,9 +384,59 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       setAudioDuration(0);
       setAudioMime('');
     } catch (err) {
-      setError(formatAppError(err, 'Gagal mengirim laporan murojaah. Silakan coba lagi.'));
+      console.log('[Murojaah] Error tak terduga:', err);
+      setError(`Gagal mengirim laporan: ${formatAppError(err, 'Silakan coba lagi.')}`);
     } finally {
       setSubmitting(false);
+      setSubmitStatus('');
+    }
+  };
+
+  const handleRetryAudioUpload = async () => {
+    if (!pendingAudioRetry || submitting) return;
+    setSubmitting(true);
+    setError('');
+    setSubmitStatus('Mengirim ulang rekaman ke Supabase...');
+    try {
+      console.log('[Murojaah Retry] Mulai upload ulang:', pendingAudioRetry.laporanId);
+      const audioMeta = await uploadPrivateAudio(
+        pendingAudioRetry.laporanId,
+        pendingAudioRetry.audioBlob,
+        pendingAudioRetry.audioDuration,
+        pendingAudioRetry.audioMime,
+        (statusText) => setSubmitStatus(statusText)
+      );
+      setSubmitStatus('Menautkan rekaman ke laporan Supabase...');
+      try {
+        await attachAudioToLaporanRumah(pendingAudioRetry.laporanId, audioMeta);
+      } catch (attachErr) {
+        console.log('[Murojaah Retry] Gagal tautkan Supabase:', attachErr);
+        throw new AudioUploadStageError(
+          'SUPABASE_LAPORAN',
+          `Gagal Simpan Database Supabase (tautkan audio_url ke laporan): ${formatAppError(
+            attachErr,
+            'Gagal memperbarui baris laporan.'
+          )}`
+        );
+      }
+      const { namaSiswa, namaKelas } = pendingAudioRetry;
+      setPendingAudioRetry(null);
+      setSuccessMsg(
+        `Alhamdulillah, laporan & rekaman suara ${namaSiswa} (Kelas ${namaKelas}) berhasil dikirim lengkap ke akun guru & admin.`
+      );
+    } catch (audioErr) {
+      console.log('[Murojaah Retry] GAGAL:', audioErr);
+      const nextWarning =
+        audioErr instanceof AudioUploadStageError
+          ? audioErr.message
+          : `Gagal Upload Supabase: ${formatAppError(
+              audioErr,
+              'Rekaman masih gagal terkirim. Pastikan sinyal stabil lalu coba lagi.'
+            )}`;
+      setPendingAudioRetry((prev) => (prev ? { ...prev, warning: nextWarning } : null));
+    } finally {
+      setSubmitting(false);
+      setSubmitStatus('');
     }
   };
 
@@ -289,6 +481,44 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
           {loadingInit ? (
             <div className="py-12 text-center text-sm font-medium text-slate-600">
               Memuat formulir murojaah...
+            </div>
+          ) : pendingAudioRetry ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center space-y-4">
+              <div className="w-12 h-12 rounded-full bg-amber-500 text-white flex items-center justify-center mx-auto">
+                <RotateCcw className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-bold text-amber-950">Laporan Tersimpan, Rekaman Menunggu Dikirim</h3>
+                <p className="text-sm text-amber-900 leading-relaxed">
+                  Laporan murojaah <strong>{pendingAudioRetry.namaSiswa}</strong> (Kelas{' '}
+                  <strong>{pendingAudioRetry.namaKelas}</strong>) sudah masuk ke sistem, namun rekaman suara belum terkirim karena koneksi sedang padat.
+                </p>
+                <p className="text-xs text-amber-800/90">{pendingAudioRetry.warning}</p>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleRetryAudioUpload}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 cursor-pointer w-full sm:w-auto"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {submitting ? submitStatus || 'Mengirim Ulang...' : 'Kirim Ulang Rekaman Sekarang'}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setSuccessMsg(
+                      `Laporan murojaah ${pendingAudioRetry.namaSiswa} (Kelas ${pendingAudioRetry.namaKelas}) sudah tersimpan tanpa rekaman suara.`
+                    );
+                    setPendingAudioRetry(null);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer w-full sm:w-auto"
+                >
+                  Lewati &amp; Selesai
+                </button>
+              </div>
             </div>
           ) : successMsg ? (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center space-y-4">
@@ -385,37 +615,59 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
               </div>
 
               <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Jenis Materi Murojaah
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        { val: "Hafalan Al-Qur'an", label: "Surat Al-Qur'an", icon: BookOpen },
-                        { val: 'Fashohati / Jilid Dasar', label: 'Jilid Fashohati', icon: Sparkles },
-                      ] as const
-                    ).map((cat) => {
-                      const active = selectedCategory === cat.val;
-                      const Icon = cat.icon;
-                      return (
-                        <button
-                          key={cat.val}
-                          type="button"
-                          onClick={() => handleCategoryChange(cat.val)}
-                          className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                            active
-                              ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 text-emerald-700" />
-                          {cat.label}
-                        </button>
-                      );
-                    })}
+                {(assignedMasterIds.length > 0 || selectedKelasObj?.murojaah_catatan) && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-amber-950">
+                        Materi Setoran Kelas {selectedKelasObj?.nama_kelas}
+                      </span>
+                      {assignedMasterIds.length > 0 && (
+                        <span className="rounded-md bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                          {effectiveMasters.length} surat / jilid dipilih guru
+                        </span>
+                      )}
+                    </div>
+                    {selectedKelasObj?.murojaah_catatan && (
+                      <p className="text-xs text-amber-900 leading-relaxed">
+                        {selectedKelasObj.murojaah_catatan}
+                      </p>
+                    )}
                   </div>
-                </div>
+                )}
+
+                {hasQuranCategory && hasFashohatiCategory && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Jenis Materi Murojaah
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { val: "Hafalan Al-Qur'an", label: "Surat Al-Qur'an", icon: BookOpen },
+                          { val: 'Fashohati / Jilid Dasar', label: 'Jilid Fashohati', icon: Sparkles },
+                        ] as const
+                      ).map((cat) => {
+                        const active = selectedCategory === cat.val;
+                        const Icon = cat.icon;
+                        return (
+                          <button
+                            key={cat.val}
+                            type="button"
+                            onClick={() => handleCategoryChange(cat.val)}
+                            className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4 text-emerald-700" />
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -499,14 +751,23 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-end pt-3 border-t border-slate-200">
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 leading-relaxed break-words">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-3 border-t border-slate-200">
+                <div className="text-xs text-emerald-800 font-medium min-h-[1rem]">
+                  {submitting && submitStatus ? submitStatus : ''}
+                </div>
                 <button
                   type="submit"
                   disabled={submitting}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-6 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 cursor-pointer shadow-sm"
                 >
                   <Send className="w-4 h-4" />
-                  {submitting ? 'Mengirim Murojaah...' : 'Kirim Laporan Murojaah'}
+                  {submitting ? submitStatus || 'Mengirim Murojaah...' : 'Kirim Laporan Murojaah'}
                 </button>
               </div>
             </form>

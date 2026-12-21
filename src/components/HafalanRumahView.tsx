@@ -84,7 +84,7 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
     setLaporans((prev) =>
       prev.map((row) =>
         row.id === item.id
-          ? { ...row, audio_id: null, audio_mime: null, audio_size: null, audio_durasi: null }
+          ? { ...row, audio_id: null, audio_url: null, audio_mime: null, audio_size: null, audio_durasi: null }
           : row
       )
     );
@@ -216,6 +216,7 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
                         <PrivateAudioPlayer
                           audioId={l.audio_id}
                           laporanId={l.id}
+                          audioUrl={l.audio_url}
                           audioMime={l.audio_mime}
                           downloadFileName={`Rekaman_${l.nama_siswa || 'Siswa'}_${l.judul_hafalan || 'Hafalan'}_${l.tanggal}`}
                           onDeleteAudio={

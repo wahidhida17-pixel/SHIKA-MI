@@ -55,6 +55,8 @@ export interface KelasItem {
   wali_kelas: string;
   tahun_pelajaran: string;
   jumlah_siswa?: number;
+  murojaah_master_ids?: string[];
+  murojaah_catatan?: string;
 }
 
 export interface GuruItem {
@@ -163,6 +165,7 @@ export interface LaporanRumahItem {
   judul_hafalan?: string;
   nama_evaluator?: string;
   audio_id?: string | null;
+  audio_url?: string | null;
   audio_mime?: string | null;
   audio_size?: number | null;
   audio_durasi?: number | null;

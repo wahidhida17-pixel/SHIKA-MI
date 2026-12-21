@@ -1,132 +1,57 @@
 import {
-  deleteDoc,
-  doc,
-  getDoc,
-  serverTimestamp,
-  setDoc,
-  writeBatch,
-} from 'firebase/firestore';
-import { auth, db } from '../firebase';
+  SUPABASE_ANON_KEY,
+  SUPABASE_AUDIO_BUCKET,
+  SUPABASE_TIMEOUT_MS,
+  SUPABASE_URL,
+  SupabaseHttpError,
+  sbDelete,
+  sbSelectOne,
+  sbUpsert,
+  supabaseFetchWithTimeout,
+} from './supabase';
 
-const MAX_FIRESTORE_CHUNK_CHARS = 450_000;
-const MAX_FIRESTORE_AUDIO_BYTES = 5 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
-async function getBearerHeaders(): Promise<Headers> {
-  const headers = new Headers();
-  const token = await auth.currentUser?.getIdToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+export type UploadStage = 'SUPABASE' | 'SUPABASE_METADATA' | 'SUPABASE_LAPORAN';
+
+export class AudioUploadStageError extends Error {
+  stage: UploadStage;
+  httpStatus?: number;
+  constructor(stage: UploadStage, message: string, httpStatus?: number) {
+    super(message);
+    this.name = 'AudioUploadStageError';
+    this.stage = stage;
+    this.httpStatus = httpStatus;
   }
-  return headers;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error('Gagal membaca data rekaman suara.'));
-    reader.readAsDataURL(blob);
-  });
+export interface UploadedAudioMetadata {
+  audio_id: string;
+  audio_url: string;
+  mime_type: string;
+  file_size: number;
+  durasi_detik: number;
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const binStr = atob(base64);
-  const len = binStr.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binStr.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mimeType || 'audio/webm' });
+function getAudioExtensionFromMime(mimeType: string): string {
+  const m = mimeType.toLowerCase();
+  if (m.includes('wav')) return 'wav';
+  if (m.includes('ogg')) return 'ogg';
+  if (m.includes('mp4') || m.includes('m4a')) return 'm4a';
+  if (m.includes('mpeg') || m.includes('mp3')) return 'mp3';
+  return 'webm';
 }
 
-async function saveAudioToFirestoreFallback(
-  laporanId: string,
-  audioBlob: Blob,
-  durasiDetik: number,
-  audioMime: string
-): Promise<{ audio_id: string; mime_type: string; file_size: number; durasi_detik: number }> {
-  if (audioBlob.size > MAX_FIRESTORE_AUDIO_BYTES) {
-    throw new Error(
-      'Ukuran rekaman suara melebihi batas 5 MB. Silakan rekam lebih singkat atau pilih efek "Asli".'
-    );
-  }
-  const safeMime = (audioMime || audioBlob.type || 'audio/webm').split(';')[0].trim();
-  const b64 = await blobToBase64(audioBlob);
-  const safeDurasi = Math.max(0, Math.round(Number(durasiDetik) || 0));
-
-  if (b64.length <= MAX_FIRESTORE_CHUNK_CHARS) {
-    await setDoc(doc(db, 'audio_rekaman', laporanId), {
-      laporan_id: laporanId,
-      mime_type: safeMime,
-      file_size: audioBlob.size,
-      durasi_detik: safeDurasi,
-      chunk_count: 0,
-      data_b64: b64,
-      createdAt: serverTimestamp(),
-    });
-  } else {
-    const chunks: string[] = [];
-    for (let i = 0; i < b64.length; i += MAX_FIRESTORE_CHUNK_CHARS) {
-      chunks.push(b64.slice(i, i + MAX_FIRESTORE_CHUNK_CHARS));
-    }
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'audio_rekaman', laporanId), {
-      laporan_id: laporanId,
-      mime_type: safeMime,
-      file_size: audioBlob.size,
-      durasi_detik: safeDurasi,
-      chunk_count: chunks.length,
-      data_b64: '',
-      createdAt: serverTimestamp(),
-    });
-    chunks.forEach((chunkData, idx) => {
-      batch.set(doc(db, 'audio_rekaman', laporanId, 'chunks', `chunk_${idx}`), {
-        index: idx,
-        data_b64: chunkData,
-      });
-    });
-    await batch.commit();
-  }
-
-  return {
-    audio_id: `fs_audio_${laporanId}`,
-    mime_type: safeMime,
-    file_size: audioBlob.size,
-    durasi_detik: safeDurasi,
-  };
+function sanitizeFileSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'laporan';
 }
 
-async function loadAudioFromFirestoreFallback(laporanId: string): Promise<string> {
-  const snap = await getDoc(doc(db, 'audio_rekaman', laporanId));
-  if (!snap.exists()) {
-    throw new Error('Berkas rekaman suara tidak ditemukan.');
-  }
-  const d = snap.data();
-  const mime = typeof d.mime_type === 'string' ? d.mime_type : 'audio/webm';
-  const chunkCount = Number(d.chunk_count || 0);
-  let b64 = typeof d.data_b64 === 'string' ? d.data_b64 : '';
+function getSupabaseObjectUrl(fileName: string): string {
+  return `${SUPABASE_URL}/storage/v1/object/${SUPABASE_AUDIO_BUCKET}/${fileName}`;
+}
 
-  if (chunkCount > 0) {
-    const parts: string[] = [];
-    for (let i = 0; i < chunkCount; i++) {
-      const cSnap = await getDoc(doc(db, 'audio_rekaman', laporanId, 'chunks', `chunk_${i}`));
-      if (!cSnap.exists()) {
-        throw new Error('Potongan rekaman suara tidak lengkap.');
-      }
-      parts.push(String(cSnap.data().data_b64 || ''));
-    }
-    b64 = parts.join('');
-  }
-
-  if (!b64) {
-    throw new Error('Data rekaman suara kosong.');
-  }
-  const blob = base64ToBlob(b64, mime);
-  return URL.createObjectURL(blob);
+export function getSupabasePublicAudioUrl(fileName: string): string {
+  return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_AUDIO_BUCKET}/${fileName}`;
 }
 
 export interface BrandingImageOptions {
@@ -193,7 +118,6 @@ async function compressImageToDataUrl(
       }
     }
 
-    // Final fallback at compact 160px PNG/JPEG
     const finalScale = Math.min(1, 160 / Math.max(natW, natH));
     canvas.width = Math.max(1, Math.round(natW * finalScale));
     canvas.height = Math.max(1, Math.round(natH * finalScale));
@@ -223,136 +147,210 @@ export async function uploadPrivateAudio(
   laporanId: string,
   audioBlob: Blob,
   durasiDetik: number,
-  audioMime: string
-): Promise<{ audio_id: string; mime_type: string; file_size: number; durasi_detik: number }> {
-  const headers = await getBearerHeaders();
-  const fd = new FormData();
-  const ext = audioMime.includes('wav')
-    ? 'wav'
-    : audioMime.includes('ogg')
-    ? 'ogg'
-    : audioMime.includes('mp4')
-    ? 'm4a'
-    : 'webm';
-  fd.append('audio', audioBlob, `rekaman_hafalan.${ext}`);
-  fd.append('durasi_detik', String(durasiDetik));
+  audioMime: string,
+  onProgress?: (statusText: string) => void
+): Promise<UploadedAudioMetadata> {
+  if (audioBlob.size > MAX_AUDIO_BYTES) {
+    throw new Error('Ukuran rekaman suara melebihi batas 25 MB. Silakan rekam lebih singkat.');
+  }
+  if (audioBlob.size < 100) {
+    throw new Error('Data rekaman suara kosong atau terlalu pendek.');
+  }
+
+  const rawMime = (audioMime || audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const safeMime = rawMime || 'audio/webm';
+  const ext = getAudioExtensionFromMime(safeMime);
+  const safeDurasi = Math.max(0, Math.round(Number(durasiDetik) || 0));
+  const uniqueSuffix = Math.random().toString(36).slice(2, 8);
+  const fileName = `${sanitizeFileSegment(laporanId)}_${Date.now()}_${uniqueSuffix}.${ext}`;
+  const uploadUrl = getSupabaseObjectUrl(fileName);
+  const publicUrl = getSupabasePublicAudioUrl(fileName);
+
+  onProgress?.('Mengunggah rekaman ke Supabase Storage...');
+  console.log('[Upload Supabase Storage] Mulai upload:', {
+    uploadUrl,
+    contentType: safeMime,
+    sizeBytes: audioBlob.size,
+    timeoutMs: SUPABASE_TIMEOUT_MS,
+  });
 
   try {
-    const response = await fetch(`/api/audio/upload/${encodeURIComponent(laporanId)}`, {
-      method: 'POST',
-      headers,
-      body: fd,
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    if (response.ok && contentType.includes('application/json')) {
-      const payload = (await response.json().catch(() => ({}))) as {
-        audio_id?: string;
-        mime_type?: string;
-        file_size?: number;
-        durasi_detik?: number;
-      };
-      if (payload.audio_id) {
-        return {
-          audio_id: payload.audio_id,
-          mime_type: payload.mime_type || audioMime || 'audio/webm',
-          file_size: payload.file_size || audioBlob.size,
-          durasi_detik: payload.durasi_detik ?? durasiDetik,
-        };
+    const response = await supabaseFetchWithTimeout(
+      uploadUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          apikey: SUPABASE_ANON_KEY,
+          'Content-Type': safeMime,
+        },
+        body: audioBlob,
+      },
+      {
+        timeoutMs: SUPABASE_TIMEOUT_MS,
+        label: `upload audio ke bucket ${SUPABASE_AUDIO_BUCKET}`,
+        operation: 'STORAGE_UPLOAD',
       }
-    }
+    );
 
-    // If endpoint returns 404/405/non-JSON (e.g., Vercel static deployment) or explicit client validation didn't block it, fall back to Firestore storage
-    if (response.status === 400 && contentType.includes('application/json')) {
-      const errPayload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (errPayload.error) {
-        throw new Error(errPayload.error);
-      }
-    }
-  } catch (err) {
-    // Only rethrow explicit server validation errors; network/404 errors fall back to Firestore
-    if (err instanceof Error && err.message.startsWith('Ukuran audio')) {
-      throw err;
-    }
-  }
-
-  return saveAudioToFirestoreFallback(laporanId, audioBlob, durasiDetik, audioMime);
-}
-
-export async function fetchPrivateAudioBlobUrl(audioId: string, laporanId: string): Promise<string> {
-  if (audioId.startsWith('fs_audio_')) {
-    return loadAudioFromFirestoreFallback(laporanId);
-  }
-
-  const headers = await getBearerHeaders();
-  const response = await fetch(
-    `/api/audio/${encodeURIComponent(audioId)}?laporanId=${encodeURIComponent(laporanId)}`,
-    { headers }
-  );
-  if (!response.ok) {
-    // Try Firestore fallback just in case
-    try {
-      return await loadAudioFromFirestoreFallback(laporanId);
-    } catch {
-      let message = 'Gagal memuat rekaman suara.';
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      let detail = errText;
       try {
-        const errData = (await response.json()) as { error?: string };
-        if (errData.error) message = errData.error;
+        const parsed = JSON.parse(errText) as {
+          message?: string;
+          error?: string;
+          statusCode?: string | number;
+        };
+        detail = parsed.message || parsed.error || errText;
       } catch {
-        // ignore non-json error body
+        // plain text error body
       }
-      throw new Error(message);
+      console.log('[Upload Supabase Storage] HTTP error:', {
+        status: response.status,
+        statusText: response.statusText,
+        detail,
+        uploadUrl,
+      });
+      throw new AudioUploadStageError(
+        'SUPABASE',
+        `Gagal Upload Supabase Storage (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''})${detail ? `: ${detail}` : ''}`,
+        response.status
+      );
     }
+
+    console.log('[Upload Supabase Storage] Berhasil:', { publicUrl, status: response.status });
+  } catch (err) {
+    if (err instanceof AudioUploadStageError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new AudioUploadStageError('SUPABASE', `Gagal Upload Supabase Storage: ${msg}`);
   }
-  const blob = await response.blob();
-  return URL.createObjectURL(blob);
+
+  onProgress?.('Menyimpan metadata rekaman ke tabel Supabase...');
+  console.log('[Simpan Supabase audio_rekaman] Mulai:', { laporanId, fileName, publicUrl });
+  try {
+    await sbUpsert('audio_rekaman', {
+      id: laporanId,
+      laporan_id: laporanId,
+      file_name: fileName,
+      bucket: SUPABASE_AUDIO_BUCKET,
+      audio_url: publicUrl,
+      mime_type: safeMime,
+      file_size: audioBlob.size,
+      durasi_detik: safeDurasi,
+      storage_provider: 'supabase',
+      created_at: new Date().toISOString(),
+    });
+    console.log('[Simpan Supabase audio_rekaman] Berhasil:', { laporanId });
+  } catch (dbErr) {
+    const rawMsg = dbErr instanceof Error ? dbErr.message : String(dbErr);
+    const httpStatus = dbErr instanceof SupabaseHttpError ? dbErr.status : undefined;
+    console.log('[Simpan Supabase audio_rekaman] Gagal:', dbErr);
+    throw new AudioUploadStageError(
+      'SUPABASE_METADATA',
+      `Gagal Simpan Database Supabase (audio_rekaman): ${rawMsg}. (File audio sudah berhasil masuk ke Supabase Storage.)`,
+      httpStatus
+    );
+  }
+
+  return {
+    audio_id: fileName,
+    audio_url: publicUrl,
+    mime_type: safeMime,
+    file_size: audioBlob.size,
+    durasi_detik: safeDurasi,
+  };
 }
 
-export async function deletePrivateAudioFile(audioId: string, laporanId: string): Promise<void> {
-  if (audioId.startsWith('fs_audio_')) {
-    try {
-      const snap = await getDoc(doc(db, 'audio_rekaman', laporanId));
-      if (snap.exists()) {
-        const chunkCount = Number(snap.data().chunk_count || 0);
-        const batch = writeBatch(db);
-        for (let i = 0; i < chunkCount; i++) {
-          batch.delete(doc(db, 'audio_rekaman', laporanId, 'chunks', `chunk_${i}`));
-        }
-        batch.delete(doc(db, 'audio_rekaman', laporanId));
-        await batch.commit();
-      }
-    } catch {
-      await deleteDoc(doc(db, 'audio_rekaman', laporanId)).catch(() => {});
-    }
-    return;
+export async function resolveAudioUrl(
+  audioId: string | null | undefined,
+  laporanId: string,
+  directAudioUrl?: string | null
+): Promise<string> {
+  if (directAudioUrl && /^https?:\/\//i.test(directAudioUrl)) {
+    return directAudioUrl;
   }
 
-  const headers = await getBearerHeaders();
-  await fetch(
-    `/api/audio/${encodeURIComponent(audioId)}?laporanId=${encodeURIComponent(laporanId)}`,
-    { method: 'DELETE', headers }
-  ).catch(() => {});
+  try {
+    const row = await sbSelectOne<{ audio_url?: string | null; file_name?: string | null }>(
+      'audio_rekaman',
+      `select=audio_url,file_name&laporan_id=eq.${encodeURIComponent(laporanId)}`
+    );
+    if (row) {
+      if (typeof row.audio_url === 'string' && /^https?:\/\//i.test(row.audio_url)) {
+        return row.audio_url;
+      }
+      if (typeof row.file_name === 'string' && row.file_name.trim()) {
+        return getSupabasePublicAudioUrl(row.file_name.trim());
+      }
+    }
+  } catch {
+    // fall through to audioId reconstruction
+  }
+
+  if (audioId && !audioId.startsWith('fs_audio_') && !audioId.startsWith('aud_')) {
+    return getSupabasePublicAudioUrl(audioId);
+  }
+
+  throw new Error(
+    'URL rekaman suara tidak ditemukan. Kemungkinan rekaman berasal dari format penyimpanan lama.'
+  );
+}
+
+export async function fetchPrivateAudioBlobUrl(
+  audioId: string,
+  laporanId: string,
+  directAudioUrl?: string | null
+): Promise<string> {
+  return resolveAudioUrl(audioId, laporanId, directAudioUrl);
+}
+
+export async function deletePrivateAudioFile(
+  audioId: string,
+  laporanId: string
+): Promise<void> {
+  let fileName = '';
+  try {
+    const row = await sbSelectOne<{ file_name?: string | null }>(
+      'audio_rekaman',
+      `select=file_name&laporan_id=eq.${encodeURIComponent(laporanId)}`
+    );
+    if (row && typeof row.file_name === 'string' && row.file_name.trim()) {
+      fileName = row.file_name.trim();
+    }
+  } catch {
+    // ignore metadata read errors
+  }
+
+  if (!fileName && audioId && !audioId.startsWith('fs_audio_') && !audioId.startsWith('aud_')) {
+    fileName = audioId;
+  }
+
+  if (fileName && /^[a-zA-Z0-9_.-]+$/.test(fileName)) {
+    await supabaseFetchWithTimeout(
+      getSupabaseObjectUrl(fileName),
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          apikey: SUPABASE_ANON_KEY,
+        },
+      },
+      { timeoutMs: SUPABASE_TIMEOUT_MS, label: 'hapus audio Supabase Storage' }
+    ).catch(() => {});
+  }
+
+  await sbDelete('audio_rekaman', `laporan_id=eq.${encodeURIComponent(laporanId)}`).catch(() => {});
 }
 
 export function formatAppError(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
-  try {
-    const parsed = JSON.parse(err.message) as {
-      error?: string;
-      operationType?: string;
-      path?: string | null;
-    };
-    if (parsed && typeof parsed.error === 'string') {
-      if (parsed.error.toLowerCase().includes('offline')) {
-        return 'Koneksi ke server Firestore terputus atau masih menunggu jaringan. Pastikan internet aktif lalu muat ulang halaman.';
-      }
-      if (parsed.error.toLowerCase().includes('permission') || parsed.error.includes('Missing or insufficient')) {
-        return `Akses Firestore ditolak (${parsed.operationType || 'operasi'} pada ${parsed.path || 'dokumen'}). Pastikan akun Anda aktif dan memiliki izin yang sesuai.`;
-      }
-      return parsed.error;
-    }
-  } catch {
-    // Plain error message
+  if (err instanceof SupabaseHttpError) {
+    return err.message;
   }
-  return err.message || fallback;
+  const msg = err.message || fallback;
+  if (msg.toLowerCase().includes('failed to fetch')) {
+    return 'Tidak dapat terhubung ke server Supabase. Periksa koneksi internet dan pastikan VITE_SUPABASE_URL benar.';
+  }
+  return msg;
 }

@@ -18,23 +18,7 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let message = error.message || 'Terjadi kesalahan pada aplikasi.';
-    let detail = '';
-
-    try {
-      const parsed = JSON.parse(error.message) as {
-        error?: string;
-        operationType?: string;
-        path?: string;
-      };
-      if (parsed && typeof parsed === 'object' && parsed.error) {
-        message = parsed.error.includes('Missing or insufficient permissions')
-          ? 'Akses ditolak oleh aturan keamanan Firestore. Pastikan peran akun Anda aktif dan sesuai.'
-          : parsed.error;
-        detail = `Operasi: ${parsed.operationType || '-'} · Path: ${parsed.path || '-'}`;
-      }
-    } catch {
-      // Not a JSON FirestoreErrorInfo payload
-    }
+    const detail = '';
 
     return { hasError: true, message, detail };
   }

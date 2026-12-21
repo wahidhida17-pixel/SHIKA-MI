@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Copy, Download, ExternalLink, QrCode, Check, Eye, X, Filter } from 'lucide-react';
+import { Copy, Download, ExternalLink, QrCode, Check, Eye, X, Filter, ListChecks } from 'lucide-react';
 import { MurojaahSiswaPortal } from './MurojaahSiswaPortal';
-import { fetchKelasList, fetchPublicAuthStatus } from '../lib/firestoreService';
+import { MurojaahMateriConfigModal } from './MurojaahMateriConfigModal';
+import { fetchKelasList, fetchMasterHafalanList, fetchPublicAuthStatus } from '../lib/firestoreService';
 import {
   copyTextSafe,
   downloadQrPosterPng,
@@ -10,7 +11,7 @@ import {
   getClassPortalUrl,
   getClassUniqueCode,
 } from '../lib/qrUtils';
-import type { AuthStatus, AuthUser, KelasItem } from '../types';
+import type { AuthStatus, AuthUser, KelasItem, MasterHafalanItem } from '../types';
 
 interface StudentPortalLinkCardProps {
   user?: AuthUser;
@@ -20,8 +21,11 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
   const [copied, setCopied] = useState(false);
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [showConfigModal, setShowConfigModal] = useState(false);
   const [kelases, setKelases] = useState<KelasItem[]>([]);
+  const [masters, setMasters] = useState<MasterHafalanItem[]>([]);
   const [selectedKelasId, setSelectedKelasId] = useState<string>('');
+  const [configNotice, setConfigNotice] = useState('');
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     namaInstansi: 'MI Syuriyah Pebatan',
     tahunPelajaran: '2026/2027',
@@ -32,10 +36,15 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    Promise.all([fetchPublicAuthStatus(), fetchKelasList(user)])
-      .then(([st, kList]) => {
+    Promise.all([
+      fetchPublicAuthStatus(),
+      fetchKelasList(user),
+      fetchMasterHafalanList().catch(() => [] as MasterHafalanItem[]),
+    ])
+      .then(([st, kList, mList]) => {
         if (st) setAuthStatus(st);
         setKelases(kList);
+        setMasters(mList.filter((m) => m.aktif !== false));
         if (kList.length > 0 && !selectedKelasId) {
           setSelectedKelasId(kList[0].id);
         }
@@ -46,6 +55,11 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
   const selectedKelasObj = kelases.find((k) => k.id === selectedKelasId) || null;
   const portalUrl = getClassPortalUrl(selectedKelasObj);
   const kodeUnik = selectedKelasObj ? getClassUniqueCode(selectedKelasObj) : '';
+  const selectedMasterIds = selectedKelasObj?.murojaah_master_ids || [];
+  const assignedMasters =
+    selectedMasterIds.length > 0
+      ? masters.filter((m) => selectedMasterIds.includes(m.id))
+      : [];
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -168,6 +182,63 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
               </div>
             </div>
 
+            {selectedKelasObj && (
+              <div className="rounded-lg border border-emerald-200/80 bg-white/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                    <ListChecks className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>
+                      {selectedMasterIds.length > 0
+                        ? `Pilihan Surat Setoran (${selectedMasterIds.length} materi dipilih)`
+                        : 'Pilihan Surat Setoran: Semua Surat & Jilid'}
+                    </span>
+                  </div>
+                  {selectedMasterIds.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {assignedMasters.slice(0, 5).map((m) => (
+                        <span
+                          key={m.id}
+                          className="inline-flex rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900"
+                        >
+                          {m.judul}
+                        </span>
+                      ))}
+                      {selectedMasterIds.length > 5 && (
+                        <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          +{selectedMasterIds.length - 5} lainnya
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Belum dibatasi. Klik <strong>Atur Surat Setoran</strong> sebelum link dikirim ke siswa.
+                    </p>
+                  )}
+                  {selectedKelasObj.murojaah_catatan && (
+                    <p className="text-[11px] text-slate-600 italic truncate">
+                      Pesan guru: &ldquo;{selectedKelasObj.murojaah_catatan}&rdquo;
+                    </p>
+                  )}
+                </div>
+                {user && (user.role === 'ADMIN' || user.role === 'GURU') && (
+                  <button
+                    type="button"
+                    onClick={() => setShowConfigModal(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <ListChecks className="w-3.5 h-3.5" />
+                    Atur Surat Setoran
+                  </button>
+                )}
+              </div>
+            )}
+
+            {configNotice && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                {configNotice}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
@@ -235,6 +306,28 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
             </div>
           </div>
         </div>
+      )}
+
+      {showConfigModal && selectedKelasObj && user && (
+        <MurojaahMateriConfigModal
+          kelas={selectedKelasObj}
+          user={user}
+          masters={masters}
+          onClose={() => setShowConfigModal(false)}
+          onSaved={({ kelasId, murojaah_master_ids, murojaah_catatan }) => {
+            setKelases((prev) =>
+              prev.map((k) =>
+                k.id === kelasId ? { ...k, murojaah_master_ids, murojaah_catatan } : k
+              )
+            );
+            setConfigNotice(
+              murojaah_master_ids.length > 0
+                ? `Pengaturan surat Kelas ${selectedKelasObj.nama_kelas} disimpan (${murojaah_master_ids.length} materi dipilih).`
+                : `Pengaturan surat Kelas ${selectedKelasObj.nama_kelas} direset (semua surat ditampilkan).`
+            );
+            setTimeout(() => setConfigNotice(''), 4000);
+          }}
+        />
       )}
     </>
   );

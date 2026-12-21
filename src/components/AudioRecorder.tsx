@@ -30,6 +30,7 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
   const [selectedEffect, setSelectedEffect] = useState<AudioEffectId>('original');
   const [processingEffect, setProcessingEffect] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [audioSizeBytes, setAudioSizeBytes] = useState(0);
   const [error, setError] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -68,6 +69,7 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
         if (prev) URL.revokeObjectURL(prev);
         return URL.createObjectURL(processed.blob);
       });
+      setAudioSizeBytes(processed.blob.size);
       onAudioReady(processed.blob, durationSec, processed.mimeType);
     } catch (err) {
       if (reqId !== effectReqIdRef.current) return;
@@ -77,6 +79,7 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
         if (prev) URL.revokeObjectURL(prev);
         return URL.createObjectURL(sourceBlob);
       });
+      setAudioSizeBytes(sourceBlob.size);
       onAudioReady(sourceBlob, durationSec, sourceBlob.type || 'audio/webm');
     } finally {
       if (reqId === effectReqIdRef.current) {
@@ -104,7 +107,14 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
       streamRef.current = stream;
 
       const mimeType = pickSupportedMimeType();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+      } catch {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      }
       mediaRecorderRef.current = recorder;
       chunksRef.current = [];
       secondsRef.current = 0;
@@ -153,6 +163,7 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
     setPreviewUrl(null);
     setRawBlob(null);
     setProcessingEffect(false);
+    setAudioSizeBytes(0);
     setSeconds(0);
     secondsRef.current = 0;
     onAudioReady(null, 0, '');
@@ -262,9 +273,30 @@ export const AudioRecorder: React.FC<AudioRecorderProps> = ({ onAudioReady }) =>
               Hapus & Rekam Ulang
             </button>
             <span className="text-[11px] text-slate-500">
-              Efek aktif: <strong className="text-slate-700">{activeEffectInfo?.label}</strong>
+              Efek: <strong className="text-slate-700">{activeEffectInfo?.label}</strong>
+              {audioSizeBytes > 0 && (
+                <>
+                  {' '}• Ukuran:{' '}
+                  <strong
+                    className={
+                      audioSizeBytes > 25 * 1024 * 1024
+                        ? 'text-red-600'
+                        : audioSizeBytes > 10 * 1024 * 1024
+                        ? 'text-amber-700'
+                        : 'text-slate-700'
+                    }
+                  >
+                    {(audioSizeBytes / (1024 * 1024)).toFixed(2)} MB
+                  </strong>
+                </>
+              )}
             </span>
           </div>
+          {audioSizeBytes > 25 * 1024 * 1024 && (
+            <p className="text-[11px] text-red-600 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+              Ukuran rekaman melebihi 25 MB. Pilih efek <strong>Asli</strong> agar ukuran file jauh lebih kecil dan cepat terkirim.
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -291,6 +323,7 @@ function sanitizeFileSlug(raw?: string): string {
 export interface PrivateAudioPlayerProps {
   audioId: string;
   laporanId: string;
+  audioUrl?: string | null;
   audioMime?: string | null;
   downloadFileName?: string;
   onDeleteAudio?: () => Promise<void>;
@@ -299,11 +332,14 @@ export interface PrivateAudioPlayerProps {
 export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
   audioId,
   laporanId,
+  audioUrl,
   audioMime,
   downloadFileName,
   onDeleteAudio,
 }) => {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(
+    audioUrl && /^https?:\/\//i.test(audioUrl) ? audioUrl : null
+  );
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -311,17 +347,25 @@ export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (audioUrl && /^https?:\/\//i.test(audioUrl)) {
+      setResolvedUrl(audioUrl);
+    }
+  }, [audioUrl]);
+
+  useEffect(() => {
     return () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      if (resolvedUrl && resolvedUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(resolvedUrl);
+      }
     };
-  }, [blobUrl]);
+  }, [resolvedUrl]);
 
   const handleLoadAudio = async () => {
     setLoading(true);
     setError('');
     try {
-      const url = await fetchPrivateAudioBlobUrl(audioId, laporanId);
-      setBlobUrl(url);
+      const url = await fetchPrivateAudioBlobUrl(audioId, laporanId, audioUrl);
+      setResolvedUrl(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat audio.');
     } finally {
@@ -334,14 +378,33 @@ export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
     setError('');
     let tempUrl: string | null = null;
     try {
-      const urlToDownload = blobUrl || (await fetchPrivateAudioBlobUrl(audioId, laporanId));
-      if (!blobUrl) {
-        tempUrl = urlToDownload;
-      }
+      const sourceUrl = resolvedUrl || (await fetchPrivateAudioBlobUrl(audioId, laporanId, audioUrl));
       const ext = getAudioExtension(audioMime);
+      const targetFileName = `${sanitizeFileSlug(downloadFileName)}${ext}`;
+
+      if (sourceUrl.startsWith('http://') || sourceUrl.startsWith('https://')) {
+        try {
+          const resp = await fetch(sourceUrl);
+          if (!resp.ok) throw new Error('Gagal mengunduh file audio.');
+          const blob = await resp.blob();
+          tempUrl = URL.createObjectURL(blob);
+        } catch {
+          // Direct link fallback if cross-origin blob fetch is blocked
+          const directLink = document.createElement('a');
+          directLink.href = sourceUrl;
+          directLink.download = targetFileName;
+          directLink.target = '_blank';
+          directLink.rel = 'noopener noreferrer';
+          document.body.appendChild(directLink);
+          directLink.click();
+          document.body.removeChild(directLink);
+          return;
+        }
+      }
+
       const a = document.createElement('a');
-      a.href = urlToDownload;
-      a.download = `${sanitizeFileSlug(downloadFileName)}${ext}`;
+      a.href = tempUrl || sourceUrl;
+      a.download = targetFileName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -371,7 +434,7 @@ export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-1.5">
-        {!blobUrl ? (
+        {!resolvedUrl ? (
           <button
             type="button"
             onClick={handleLoadAudio}
@@ -382,7 +445,7 @@ export const PrivateAudioPlayer: React.FC<PrivateAudioPlayerProps> = ({
             {loading ? 'Memuat...' : 'Putar'}
           </button>
         ) : (
-          <audio controls src={blobUrl} autoPlay className="h-9 max-w-[220px]" />
+          <audio controls preload="none" src={resolvedUrl} className="h-9 max-w-[220px]" />
         )}
 
         <button

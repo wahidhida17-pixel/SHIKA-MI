@@ -340,7 +340,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({ user }) => {
       });
 
       const count = await importBulkSiswa(list, kelases, gurus, user);
-      setNotice(`Berhasil mengimpor ${count} siswa secara massal ke Firestore.`);
+      setNotice(`Berhasil mengimpor ${count} siswa secara massal ke Supabase.`);
       setShowBulkModal(false);
       await loadAll();
     } catch (err) {

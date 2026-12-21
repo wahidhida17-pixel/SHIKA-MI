@@ -134,7 +134,7 @@ export async function applyAudioEffect(
     await decodeCtx.close().catch(() => {});
   }
 
-  const targetSampleRate = Math.min(decoded.sampleRate, 22050);
+  const targetSampleRate = Math.min(decoded.sampleRate, 16000);
   const tailSeconds = effect === 'aula' ? 1.8 : effect === 'masjid' ? 1.2 : effect === 'studio' ? 0.35 : 0.1;
   const totalFrames = Math.max(1, Math.ceil((decoded.duration + tailSeconds) * targetSampleRate));
 
@@ -165,7 +165,7 @@ export async function applyAudioEffect(
 
     const lowpass = offline.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.value = 8200;
+    lowpass.frequency.value = 7200;
 
     highpass.connect(presence);
     presence.connect(lowpass);

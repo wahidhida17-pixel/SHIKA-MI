@@ -1,22 +1,13 @@
-import type { User as FirebaseUser } from 'firebase/auth';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { auth, db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../firebase';
+  getCurrentAuthUser,
+  sbDelete,
+  sbInsert,
+  sbSelect,
+  sbSelectOne,
+  sbUpdate,
+  sbUpsert,
+  type SupabaseAuthUser,
+} from './supabase';
 import type {
   AuthStatus,
   AuthUser,
@@ -64,11 +55,14 @@ function clip(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
 function formatTs(ts: unknown): string {
-  if (ts instanceof Timestamp) {
-    return ts.toDate().toISOString().replace('T', ' ').slice(0, 19);
+  if (typeof ts === 'string' && ts.trim()) {
+    return ts.replace('T', ' ').slice(0, 19);
   }
-  if (typeof ts === 'string') return ts;
   return '';
 }
 
@@ -78,6 +72,30 @@ function newId(prefix: string): string {
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
       : Math.random().toString(36).slice(2, 14);
   return `${prefix}_${Date.now().toString(36)}_${uuid}`;
+}
+
+function toStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val) as unknown;
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return [];
+}
+
+function toNumber(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toNullableNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
 }
 
 export function computePredikat(nilai: number): string {
@@ -182,11 +200,15 @@ export function getJuz30SurahRank(judul?: string | null, keterangan?: string | n
   return null;
 }
 
-export function formatMasterOptionLabel(m: Pick<MasterHafalanItem, 'kategori' | 'judul' | 'jumlah_ayat' | 'keterangan'>): string {
+export function formatMasterOptionLabel(
+  m: Pick<MasterHafalanItem, 'kategori' | 'judul' | 'jumlah_ayat' | 'keterangan'>
+): string {
   const unit = isJilidKategori(m.kategori, m.judul) ? 'hal.' : 'ayat';
   if (m.kategori === "Hafalan Al-Qur'an") {
     const rank = getJuz30SurahRank(m.judul, m.keterangan);
-    return rank ? `${rank}. ${m.judul} (${m.jumlah_ayat} ${unit})` : `${m.judul} (${m.jumlah_ayat} ${unit})`;
+    return rank
+      ? `${rank}. ${m.judul} (${m.jumlah_ayat} ${unit})`
+      : `${m.judul} (${m.jumlah_ayat} ${unit})`;
   }
   return `${m.judul} (${m.jumlah_ayat} ${unit})`;
 }
@@ -200,20 +222,21 @@ export async function writeActivityLog(params: {
   entitasId?: string;
   detail?: string;
 }): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) return;
-  const logId = newId('log');
-  const path = `log_aktivitas/${logId}`;
+  const current = getCurrentAuthUser();
+  const uid = params.user?.uid || current?.id;
+  if (!uid || uid === 'portal_siswa') return;
+
   try {
-    await setDoc(doc(db, 'log_aktivitas', logId), {
+    await sbInsert('log_aktivitas', {
+      id: newId('log'),
       user_id: uid,
-      username: clip(params.user?.email || auth.currentUser?.email || 'sistem', 200),
+      username: clip(params.user?.email || current?.email || 'sistem', 200),
       role: clip(params.user?.role || 'SYSTEM', 30),
       aksi: clip(params.aksi, 80),
       entitas: clip(params.entitas, 60),
       entitas_id: clip(params.entitasId || '', 128),
       detail: clip(params.detail || '', 500),
-      createdAt: serverTimestamp(),
+      created_at: nowIso(),
     });
   } catch (err) {
     console.warn('Gagal menulis log aktivitas:', err);
@@ -258,57 +281,50 @@ function writeCachedPengaturan(cfg: Record<string, string>): void {
 }
 
 export async function fetchPengaturanMap(): Promise<Record<string, string>> {
-  const path = 'pengaturan/app_config';
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const snap = await getDoc(doc(db, 'pengaturan', 'app_config'));
-      if (!snap.exists()) {
-        return { ...DEFAULT_PENGATURAN };
-      }
-      const d = snap.data();
-      const result: Record<string, string> = {
-        nama_instansi: String(d.nama_instansi ?? DEFAULT_PENGATURAN.nama_instansi),
-        alamat_instansi: String(d.alamat_instansi ?? DEFAULT_PENGATURAN.alamat_instansi),
-        kepala_madrasah: String(d.kepala_madrasah ?? DEFAULT_PENGATURAN.kepala_madrasah),
-        nip_kepala_madrasah: String(d.nip_kepala_madrasah ?? ''),
-        kota_surat: String(d.kota_surat ?? DEFAULT_PENGATURAN.kota_surat),
-        tahun_pelajaran_aktif: String(d.tahun_pelajaran_aktif ?? DEFAULT_PENGATURAN.tahun_pelajaran_aktif),
-        semester_aktif: String(d.semester_aktif ?? DEFAULT_PENGATURAN.semester_aktif),
-        max_audio_mb: String(d.max_audio_mb ?? DEFAULT_PENGATURAN.max_audio_mb),
-        catatan_pengumuman: String(d.catatan_pengumuman ?? DEFAULT_PENGATURAN.catatan_pengumuman),
-        logo_url: String(d.logo_url ?? ''),
-        login_image_url: String(d.login_image_url ?? ''),
-        kop_logo_kiri_url: String(d.kop_logo_kiri_url ?? ''),
-        kop_logo_kanan_url: String(d.kop_logo_kanan_url ?? ''),
-        ttd_kepala_url: String(d.ttd_kepala_url ?? ''),
-        kop_dokumen: String(d.kop_dokumen ?? DEFAULT_PENGATURAN.kop_dokumen),
-      };
-      writeCachedPengaturan(result);
-      return result;
-    } catch (err) {
-      if (isFirestoreOfflineError(err)) {
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 800 * attempt));
-          continue;
-        }
-        return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
-      }
-      if (auth.currentUser) {
-        handleFirestoreError(err, OperationType.GET, path);
-      }
+  try {
+    const d = await sbSelectOne<Record<string, unknown>>(
+      'pengaturan',
+      'id=eq.app_config'
+    );
+    if (!d) {
       return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
     }
+    const result: Record<string, string> = {
+      nama_instansi: String(d.nama_instansi ?? DEFAULT_PENGATURAN.nama_instansi),
+      alamat_instansi: String(d.alamat_instansi ?? DEFAULT_PENGATURAN.alamat_instansi),
+      kepala_madrasah: String(d.kepala_madrasah ?? DEFAULT_PENGATURAN.kepala_madrasah),
+      nip_kepala_madrasah: String(d.nip_kepala_madrasah ?? ''),
+      kota_surat: String(d.kota_surat ?? DEFAULT_PENGATURAN.kota_surat),
+      tahun_pelajaran_aktif: String(
+        d.tahun_pelajaran_aktif ?? DEFAULT_PENGATURAN.tahun_pelajaran_aktif
+      ),
+      semester_aktif: String(d.semester_aktif ?? DEFAULT_PENGATURAN.semester_aktif),
+      max_audio_mb: String(d.max_audio_mb ?? DEFAULT_PENGATURAN.max_audio_mb),
+      catatan_pengumuman: String(
+        d.catatan_pengumuman ?? DEFAULT_PENGATURAN.catatan_pengumuman
+      ),
+      logo_url: String(d.logo_url ?? ''),
+      login_image_url: String(d.login_image_url ?? ''),
+      kop_logo_kiri_url: String(d.kop_logo_kiri_url ?? ''),
+      kop_logo_kanan_url: String(d.kop_logo_kanan_url ?? ''),
+      ttd_kepala_url: String(d.ttd_kepala_url ?? ''),
+      kop_dokumen: String(d.kop_dokumen ?? DEFAULT_PENGATURAN.kop_dokumen),
+      theme_preset: String(d.theme_preset ?? 'emerald'),
+    };
+    writeCachedPengaturan(result);
+    return result;
+  } catch (err) {
+    console.warn('Gagal mengambil pengaturan dari Supabase:', err);
+    return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
   }
-  return readCachedPengaturan() || { ...DEFAULT_PENGATURAN };
 }
 
 export async function savePengaturanMap(
   settings: Record<string, string>,
   actor: AuthUser
 ): Promise<void> {
-  const path = 'pengaturan/app_config';
   const payload = {
+    id: 'app_config',
     nama_instansi: clip(settings.nama_instansi || DEFAULT_PENGATURAN.nama_instansi, 120),
     alamat_instansi: clip(settings.alamat_instansi ?? '', 240),
     kepala_madrasah: clip(settings.kepala_madrasah ?? '', 120),
@@ -318,182 +334,196 @@ export async function savePengaturanMap(
     semester_aktif: settings.semester_aktif === 'Genap' ? 'Genap' : 'Ganjil',
     max_audio_mb: clip(String(Math.min(Math.max(Number(settings.max_audio_mb) || 10, 1), 25)), 10),
     catatan_pengumuman: clip(settings.catatan_pengumuman ?? '', 500),
-    logo_url: clip(settings.logo_url ?? '', 180_000),
-    login_image_url: clip(settings.login_image_url ?? '', 180_000),
-    kop_logo_kiri_url: clip(settings.kop_logo_kiri_url ?? '', 180_000),
-    kop_logo_kanan_url: clip(settings.kop_logo_kanan_url ?? '', 180_000),
-    ttd_kepala_url: clip(settings.ttd_kepala_url ?? '', 180_000),
+    logo_url: clip(settings.logo_url ?? '', 250_000),
+    login_image_url: clip(settings.login_image_url ?? '', 250_000),
+    kop_logo_kiri_url: clip(settings.kop_logo_kiri_url ?? '', 250_000),
+    kop_logo_kanan_url: clip(settings.kop_logo_kanan_url ?? '', 250_000),
+    ttd_kepala_url: clip(settings.ttd_kepala_url ?? '', 250_000),
     kop_dokumen: clip(settings.kop_dokumen ?? '', 600),
-    updatedAt: serverTimestamp(),
+    theme_preset: clip(settings.theme_preset || 'emerald', 30),
+    updated_at: nowIso(),
   };
 
-  try {
-    await setDoc(doc(db, 'pengaturan', 'app_config'), payload, { merge: true });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'UBAH_PENGATURAN',
-      entitas: 'pengaturan',
-      entitasId: 'app_config',
-      detail: 'Memperbarui pengaturan aplikasi dan branding madrasah',
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  await sbUpsert('pengaturan', payload, 'id');
+  writeCachedPengaturan({
+    nama_instansi: payload.nama_instansi,
+    alamat_instansi: payload.alamat_instansi,
+    kepala_madrasah: payload.kepala_madrasah,
+    nip_kepala_madrasah: payload.nip_kepala_madrasah,
+    kota_surat: payload.kota_surat,
+    tahun_pelajaran_aktif: payload.tahun_pelajaran_aktif,
+    semester_aktif: payload.semester_aktif,
+    max_audio_mb: payload.max_audio_mb,
+    catatan_pengumuman: payload.catatan_pengumuman,
+    logo_url: payload.logo_url,
+    login_image_url: payload.login_image_url,
+    kop_logo_kiri_url: payload.kop_logo_kiri_url,
+    kop_logo_kanan_url: payload.kop_logo_kanan_url,
+    ttd_kepala_url: payload.ttd_kepala_url,
+    kop_dokumen: payload.kop_dokumen,
+    theme_preset: payload.theme_preset,
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'UBAH_PENGATURAN',
+    entitas: 'pengaturan',
+    entitasId: 'app_config',
+    detail: 'Memperbarui pengaturan aplikasi dan branding madrasah',
+  });
 }
 
 export async function ensureDefaultMasterCatalog(force = false): Promise<void> {
   if (defaultCatalogChecked && !force) return;
-  try {
-    const existingSnap = await getDocs(query(collection(db, 'master_hafalan'), limit(200)));
-    const existingDocs = existingSnap.docs.map((d) => ({
-      id: d.id,
-      kategori: String(d.data().kategori ?? ''),
-      judul: String(d.data().judul ?? ''),
-      keterangan: String(d.data().keterangan ?? ''),
-    }));
+  const existingDocs = await sbSelect<Record<string, unknown>>(
+    'master_hafalan',
+    'select=id,kategori,judul,keterangan&limit=300'
+  );
 
-    const batch = writeBatch(db);
-    let pendingWrites = 0;
+  const toUpsert: Array<Record<string, unknown>> = [];
+  const stamp = nowIso();
 
-    // Ensure Fashohati Jilid 0 / Dasar exists
-    const hasJilid0 = existingDocs.some(
-      (d) =>
-        d.id === 'mh_jilid_0' ||
-        (d.kategori === 'Fashohati / Jilid Dasar' && /jilid\s*0/i.test(d.judul))
-    );
-    if (!hasJilid0) {
-      batch.set(doc(db, 'master_hafalan', 'mh_jilid_0'), {
-        kategori: 'Fashohati / Jilid Dasar',
-        judul: 'Fashohati Jilid 0 / Dasar',
-        jumlah_ayat: 30,
-        tingkat_kelas: '1',
-        keterangan: 'Metode Fashohati Jilid 0 / Dasar (Halaman 1–30)',
-        urutan: 1,
-        aktif: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      pendingWrites += 1;
-    }
-
-    // Collect normalized keys and surah numbers already present in master_hafalan
-    const existingSurahKeys = new Set<string>();
-    const existingSurahNos = new Set<number>();
-    existingDocs
-      .filter((d) => d.kategori === "Hafalan Al-Qur'an")
-      .forEach((d) => {
-        existingSurahKeys.add(normalizeSurahKey(d.judul));
-        const m = /ke-(\d{2,3})\b/i.exec(d.keterangan);
-        if (m) existingSurahNos.add(Number(m[1]));
-      });
-
-    // Skip surahs that already exist, add missing surahs from the 37 Juz 30 list
-    for (const s of JUZ_30_SURAHS) {
-      const alreadyExists =
-        existingSurahNos.has(s.surahNo) ||
-        s.aliases.some((alias) => existingSurahKeys.has(alias));
-      if (alreadyExists) continue;
-
-      batch.set(doc(db, 'master_hafalan', `mh_surah_${s.surahNo}`), {
-        kategori: "Hafalan Al-Qur'an",
-        judul: s.judul,
-        jumlah_ayat: s.jumlah_ayat,
-        tingkat_kelas: s.tingkat_kelas,
-        keterangan: `Juz 30 — Surah ke-${s.surahNo}`,
-        urutan: s.rank,
-        aktif: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      pendingWrites += 1;
-    }
-
-    if (pendingWrites > 0) {
-      await batch.commit();
-    }
-    defaultCatalogChecked = true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'master_hafalan');
+  const hasJilid0 = existingDocs.some(
+    (d) =>
+      String(d.id) === 'mh_jilid_0' ||
+      (String(d.kategori ?? '') === 'Fashohati / Jilid Dasar' &&
+        /jilid\s*0/i.test(String(d.judul ?? '')))
+  );
+  if (!hasJilid0) {
+    toUpsert.push({
+      id: 'mh_jilid_0',
+      kategori: 'Fashohati / Jilid Dasar',
+      judul: 'Fashohati Jilid 0 / Dasar',
+      jumlah_ayat: 30,
+      tingkat_kelas: '1',
+      keterangan: 'Metode Fashohati Jilid 0 / Dasar (Halaman 1–30)',
+      urutan: 1,
+      aktif: true,
+      created_at: stamp,
+      updated_at: stamp,
+    });
   }
+
+  const existingSurahKeys = new Set<string>();
+  const existingSurahNos = new Set<number>();
+  existingDocs
+    .filter((d) => String(d.kategori ?? '') === "Hafalan Al-Qur'an")
+    .forEach((d) => {
+      existingSurahKeys.add(normalizeSurahKey(String(d.judul ?? '')));
+      const m = /ke-(\d{2,3})\b/i.exec(String(d.keterangan ?? ''));
+      if (m) existingSurahNos.add(Number(m[1]));
+    });
+
+  for (const s of JUZ_30_SURAHS) {
+    const alreadyExists =
+      existingSurahNos.has(s.surahNo) ||
+      s.aliases.some((alias) => existingSurahKeys.has(alias));
+    if (alreadyExists) continue;
+
+    toUpsert.push({
+      id: `mh_surah_${s.surahNo}`,
+      kategori: "Hafalan Al-Qur'an",
+      judul: s.judul,
+      jumlah_ayat: s.jumlah_ayat,
+      tingkat_kelas: s.tingkat_kelas,
+      keterangan: `Juz 30 — Surah ke-${s.surahNo}`,
+      urutan: s.rank,
+      aktif: true,
+      created_at: stamp,
+      updated_at: stamp,
+    });
+  }
+
+  if (toUpsert.length > 0) {
+    await sbUpsert('master_hafalan', toUpsert, 'id');
+  }
+  defaultCatalogChecked = true;
 }
 
 async function seedDefaultCurriculumAndClassesOnce(): Promise<void> {
-  const cfgRef = doc(db, 'pengaturan', 'app_config');
-  try {
-    const cfgSnap = await getDoc(cfgRef);
-    if (cfgSnap.exists()) {
-      await ensureDefaultMasterCatalog(false);
-      return;
-    }
-
-    const batch = writeBatch(db);
-    batch.set(cfgRef, {
-      ...DEFAULT_PENGATURAN,
-      updatedAt: serverTimestamp(),
-    });
-
-    const defaultClasses: Array<[string, number, string]> = [
-      ['1A', 1, 'Ustadzah Siti Aminah, S.Pd.I'],
-      ['1B', 1, 'Ustadzah Nur Hidayah, S.Pd'],
-      ['2A', 2, 'Ustadz Muhammad Yusuf, S.Pd.I'],
-      ['3A', 3, 'Ustadzah Fatimah Azzahra, S.Pd'],
-      ['4A', 4, 'Ustadz Abdul Rohman, S.Pd.I'],
-      ['5A', 5, 'Ustadz Khairul Anam, S.Ag'],
-      ['6A', 6, 'Ustadzah Dewi Masitoh, S.Pd.I'],
-    ];
-    defaultClasses.forEach(([nama_kelas, tingkat, wali_kelas], idx) => {
-      batch.set(doc(db, 'kelas', `kls_${idx + 1}`), {
-        nama_kelas,
-        tingkat,
-        wali_kelas,
-        tahun_pelajaran: '2026/2027',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    const jilidItems: Array<[string, string, number, string, string, number]> = [
-      ['mh_jilid_0', 'Fashohati Jilid 0 / Dasar', 30, '1', 'Metode Fashohati Jilid 0 / Dasar (Halaman 1–30)', 1],
-      ['mh_jilid_1', 'Fashohati Jilid 1', 30, '1', 'Metode Fashohati Jilid 1 (Halaman 1–30)', 2],
-      ['mh_jilid_2', 'Fashohati Jilid 2', 30, '2', 'Metode Fashohati Jilid 2 (Halaman 1–30)', 3],
-      ['mh_jilid_3', 'Fashohati Jilid 3', 30, '3', 'Metode Fashohati Jilid 3 (Halaman 1–30)', 4],
-      ['mh_jilid_4', 'Fashohati Jilid 4', 30, '4', 'Metode Fashohati Jilid 4 (Halaman 1–30)', 5],
-      ['mh_jilid_5', 'Fashohati Jilid 5', 30, '5', 'Metode Fashohati Jilid 5 (Halaman 1–30)', 6],
-    ];
-
-    JUZ_30_SURAHS.forEach((s) => {
-      batch.set(doc(db, 'master_hafalan', `mh_surah_${s.surahNo}`), {
-        kategori: "Hafalan Al-Qur'an",
-        judul: s.judul,
-        jumlah_ayat: s.jumlah_ayat,
-        tingkat_kelas: s.tingkat_kelas,
-        keterangan: `Juz 30 — Surah ke-${s.surahNo}`,
-        urutan: s.rank,
-        aktif: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    jilidItems.forEach(([docId, judul, jumlah_ayat, tingkat_kelas, keterangan, urutan]) => {
-      batch.set(doc(db, 'master_hafalan', docId), {
-        kategori: 'Fashohati / Jilid Dasar',
-        judul,
-        jumlah_ayat,
-        tingkat_kelas,
-        keterangan,
-        urutan,
-        aktif: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-
-    await batch.commit();
-    defaultCatalogChecked = true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'pengaturan/app_config');
+  const existingCfg = await sbSelectOne<Record<string, unknown>>(
+    'pengaturan',
+    'select=id&id=eq.app_config'
+  );
+  if (existingCfg) {
+    await ensureDefaultMasterCatalog(false);
+    return;
   }
+
+  const stamp = nowIso();
+  await sbUpsert(
+    'pengaturan',
+    {
+      id: 'app_config',
+      ...DEFAULT_PENGATURAN,
+      theme_preset: 'emerald',
+      updated_at: stamp,
+    },
+    'id'
+  );
+
+  const defaultClasses: Array<[string, number, string]> = [
+    ['1A', 1, 'Ustadzah Siti Aminah, S.Pd.I'],
+    ['1B', 1, 'Ustadzah Nur Hidayah, S.Pd'],
+    ['2A', 2, 'Ustadz Muhammad Yusuf, S.Pd.I'],
+    ['3A', 3, 'Ustadzah Fatimah Azzahra, S.Pd'],
+    ['4A', 4, 'Ustadz Abdul Rohman, S.Pd.I'],
+    ['5A', 5, 'Ustadz Khairul Anam, S.Ag'],
+    ['6A', 6, 'Ustadzah Dewi Masitoh, S.Pd.I'],
+  ];
+  await sbUpsert(
+    'kelas',
+    defaultClasses.map(([nama_kelas, tingkat, wali_kelas], idx) => ({
+      id: `kls_${idx + 1}`,
+      nama_kelas,
+      tingkat,
+      wali_kelas,
+      tahun_pelajaran: '2026/2027',
+      murojaah_master_ids: [],
+      murojaah_catatan: '',
+      created_at: stamp,
+      updated_at: stamp,
+    })),
+    'id'
+  );
+
+  const jilidItems: Array<[string, string, number, string, string, number]> = [
+    ['mh_jilid_0', 'Fashohati Jilid 0 / Dasar', 30, '1', 'Metode Fashohati Jilid 0 / Dasar (Halaman 1–30)', 1],
+    ['mh_jilid_1', 'Fashohati Jilid 1', 30, '1', 'Metode Fashohati Jilid 1 (Halaman 1–30)', 2],
+    ['mh_jilid_2', 'Fashohati Jilid 2', 30, '2', 'Metode Fashohati Jilid 2 (Halaman 1–30)', 3],
+    ['mh_jilid_3', 'Fashohati Jilid 3', 30, '3', 'Metode Fashohati Jilid 3 (Halaman 1–30)', 4],
+    ['mh_jilid_4', 'Fashohati Jilid 4', 30, '4', 'Metode Fashohati Jilid 4 (Halaman 1–30)', 5],
+    ['mh_jilid_5', 'Fashohati Jilid 5', 30, '5', 'Metode Fashohati Jilid 5 (Halaman 1–30)', 6],
+  ];
+
+  const masterRows: Array<Record<string, unknown>> = [
+    ...JUZ_30_SURAHS.map((s) => ({
+      id: `mh_surah_${s.surahNo}`,
+      kategori: "Hafalan Al-Qur'an",
+      judul: s.judul,
+      jumlah_ayat: s.jumlah_ayat,
+      tingkat_kelas: s.tingkat_kelas,
+      keterangan: `Juz 30 — Surah ke-${s.surahNo}`,
+      urutan: s.rank,
+      aktif: true,
+      created_at: stamp,
+      updated_at: stamp,
+    })),
+    ...jilidItems.map(([id, judul, jumlah_ayat, tingkat_kelas, keterangan, urutan]) => ({
+      id,
+      kategori: 'Fashohati / Jilid Dasar',
+      judul,
+      jumlah_ayat,
+      tingkat_kelas,
+      keterangan,
+      urutan,
+      aktif: true,
+      created_at: stamp,
+      updated_at: stamp,
+    })),
+  ];
+
+  await sbUpsert('master_hafalan', masterRows, 'id');
+  defaultCatalogChecked = true;
 }
 
 // ==================== AUTH & USERS ====================
@@ -522,285 +552,276 @@ function writeCachedUserProfile(profile: AuthUser): void {
   }
 }
 
-export async function syncUserProfileOnAuth(fbUser: FirebaseUser): Promise<AuthUser> {
-  const email = (fbUser.email || '').toLowerCase();
-  const userPath = `users/${fbUser.uid}`;
-  const userRef = doc(db, 'users', fbUser.uid);
+export async function syncUserProfileOnAuth(sbUser: SupabaseAuthUser): Promise<AuthUser> {
+  const email = (sbUser.email || '').trim().toLowerCase();
+  const displayName =
+    sbUser.user_metadata?.nama_lengkap ||
+    sbUser.user_metadata?.full_name ||
+    sbUser.user_metadata?.name ||
+    '';
 
-  let snap;
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      snap = await getDoc(userRef);
-      break;
-    } catch (err) {
-      if (isFirestoreOfflineError(err)) {
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 900 * attempt));
-          continue;
-        }
-        const cached = readCachedUserProfile(fbUser.uid);
-        if (cached) {
-          return cached;
-        }
-        if (email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified) {
-          return {
-            id: fbUser.uid,
-            uid: fbUser.uid,
-            email,
-            nama_lengkap: clip(fbUser.displayName || 'Administrator Madrasah', 120),
-            role: 'ADMIN',
-            aktif: true,
-            guru_id: null,
-            siswa_id: null,
-          };
-        }
-        throw new Error(
-          'Koneksi ke Firestore sedang terputus. Periksa jaringan internet lalu muat ulang halaman.'
-        );
-      }
-      handleFirestoreError(err, OperationType.GET, userPath);
-    }
+  let existing: Record<string, unknown> | null = null;
+  try {
+    existing = await sbSelectOne<Record<string, unknown>>(
+      'users',
+      `id=eq.${encodeURIComponent(sbUser.id)}`
+    );
+  } catch (err) {
+    const cached = readCachedUserProfile(sbUser.id);
+    if (cached) return cached;
+    throw err;
   }
 
-  try {
-    if (snap && snap.exists()) {
-      const d = snap.data();
-      let guruId = (d.guru_id as string | null) ?? null;
-      const role = (d.role as UserRole) || 'SISWA';
-      if (role === 'GURU' && !guruId && email) {
-        try {
-          const gQuery = query(collection(db, 'guru'), where('email', '==', email), limit(1));
-          const gSnap = await getDocs(gQuery);
-          if (!gSnap.empty) {
-            guruId = gSnap.docs[0].id;
-            await updateDoc(userRef, { guru_id: guruId, updatedAt: serverTimestamp() });
-          }
-        } catch {}
-      }
-      const authUser: AuthUser = {
-        id: fbUser.uid,
-        uid: fbUser.uid,
-        email: String(d.email ?? email),
-        nama_lengkap: String(d.nama_lengkap ?? fbUser.displayName ?? email),
-        role,
-        aktif: Boolean(d.aktif),
-        guru_id: guruId,
-        siswa_id: (d.siswa_id as string | null) ?? null,
-      };
-      writeCachedUserProfile(authUser);
-      if (authUser.role === 'ADMIN' && authUser.aktif) {
-        try {
-          await seedDefaultCurriculumAndClassesOnce();
-        } catch {
-          // Do not block sign-in if optional seeding fails transiently
+  if (existing) {
+    let guruId = (existing.guru_id as string | null) ?? null;
+    const role = (existing.role as UserRole) || 'SISWA';
+    if (role === 'GURU' && !guruId && email) {
+      try {
+        const gRow = await sbSelectOne<{ id: string }>(
+          'guru',
+          `select=id&email=eq.${encodeURIComponent(email)}`
+        );
+        if (gRow?.id) {
+          guruId = gRow.id;
+          await sbUpdate('users', `id=eq.${encodeURIComponent(sbUser.id)}`, {
+            guru_id: guruId,
+            updated_at: nowIso(),
+          });
         }
+      } catch {
+        // ignore optional guru auto-link error
       }
-      return authUser;
     }
 
-    // Bootstrapped admin creation
-    if (email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified) {
-      const nama = clip(fbUser.displayName || 'Administrator Madrasah', 120);
-      await setDoc(userRef, {
-        uid: fbUser.uid,
-        email,
-        nama_lengkap: nama,
-        role: 'ADMIN',
-        aktif: true,
-        guru_id: null,
-        siswa_id: null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    const authUser: AuthUser = {
+      id: sbUser.id,
+      uid: sbUser.id,
+      email: String(existing.email ?? email),
+      nama_lengkap: String(existing.nama_lengkap ?? (displayName || email)),
+      role,
+      aktif: Boolean(existing.aktif),
+      guru_id: guruId,
+      siswa_id: (existing.siswa_id as string | null) ?? null,
+    };
+    writeCachedUserProfile(authUser);
+    if (authUser.role === 'ADMIN' && authUser.aktif) {
       try {
         await seedDefaultCurriculumAndClassesOnce();
-      } catch {}
-      const adminUser: AuthUser = {
-        id: fbUser.uid,
-        uid: fbUser.uid,
+      } catch {
+        // Do not block sign-in if optional seeding fails transiently
+      }
+    }
+    return authUser;
+  }
+
+  // Bootstrapped admin creation
+  if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+    const nama = clip(displayName || 'Administrator Madrasah', 120);
+    const stamp = nowIso();
+    await sbUpsert(
+      'users',
+      {
+        id: sbUser.id,
+        uid: sbUser.id,
         email,
         nama_lengkap: nama,
         role: 'ADMIN',
         aktif: true,
         guru_id: null,
         siswa_id: null,
-      };
-      writeCachedUserProfile(adminUser);
-      try {
-        await writeActivityLog({
-          user: adminUser,
-          aksi: 'SETUP_ADMIN_FIREBASE',
-          entitas: 'users',
-          entitasId: fbUser.uid,
-          detail: 'Inisialisasi akun Administrator utama di Firebase Firestore',
-        });
-      } catch {}
-      return adminUser;
-    }
-
-    // Check pre-registered user_invites matching verified Google email
-    const invitesQ = query(
-      collection(db, 'user_invites'),
-      where('email', '==', fbUser.email || email),
-      limit(5)
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      'id'
     );
-    const inviteSnaps = await getDocs(invitesQ);
-    const unclaimed = inviteSnaps.docs.find((docSnap) => docSnap.data().claimed_uid === null);
-
-    if (unclaimed) {
-      const inv = unclaimed.data();
-      const nama = clip(inv.nama_lengkap || fbUser.displayName || email, 120);
-      const batch = writeBatch(db);
-      batch.set(userRef, {
-        uid: fbUser.uid,
-        email,
-        nama_lengkap: nama,
-        role: inv.role as UserRole,
-        aktif: Boolean(inv.aktif),
-        guru_id: (inv.guru_id as string | null) ?? null,
-        siswa_id: (inv.siswa_id as string | null) ?? null,
-        invite_id: unclaimed.id,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'user_invites', unclaimed.id), {
-        claimed_uid: fbUser.uid,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-
-      const authUser: AuthUser = {
-        id: fbUser.uid,
-        uid: fbUser.uid,
-        email,
-        nama_lengkap: nama,
-        role: inv.role as UserRole,
-        aktif: Boolean(inv.aktif),
-        guru_id: (inv.guru_id as string | null) ?? null,
-        siswa_id: (inv.siswa_id as string | null) ?? null,
-      };
-      writeCachedUserProfile(authUser);
-      if (authUser.role === 'ADMIN' && authUser.aktif) {
-        try {
-          await seedDefaultCurriculumAndClassesOnce();
-        } catch {}
-      }
-      return authUser;
-    }
-
-    // Uninvited Google login -> create inactive SISWA record awaiting admin activation
-    const fallbackName = clip(fbUser.displayName || email.split('@')[0] || 'Pengguna Baru', 120);
-    await setDoc(userRef, {
-      uid: fbUser.uid,
+    try {
+      await seedDefaultCurriculumAndClassesOnce();
+    } catch {}
+    const adminUser: AuthUser = {
+      id: sbUser.id,
+      uid: sbUser.id,
       email,
-      nama_lengkap: fallbackName,
-      role: 'SISWA',
-      aktif: false,
-      guru_id: null,
-      siswa_id: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    const newUser: AuthUser = {
-      id: fbUser.uid,
-      uid: fbUser.uid,
-      email,
-      nama_lengkap: fallbackName,
-      role: 'SISWA',
-      aktif: false,
+      nama_lengkap: nama,
+      role: 'ADMIN',
+      aktif: true,
       guru_id: null,
       siswa_id: null,
     };
-    writeCachedUserProfile(newUser);
-    return newUser;
-  } catch (err) {
-    if (isFirestoreOfflineError(err)) {
-      const cached = readCachedUserProfile(fbUser.uid);
-      if (cached) return cached;
-      throw new Error(
-        'Koneksi ke Firestore sedang terputus. Periksa jaringan internet lalu muat ulang halaman.'
-      );
-    }
-    handleFirestoreError(err, OperationType.WRITE, userPath);
+    writeCachedUserProfile(adminUser);
+    void writeActivityLog({
+      user: adminUser,
+      aksi: 'SETUP_ADMIN_SUPABASE',
+      entitas: 'users',
+      entitasId: sbUser.id,
+      detail: 'Inisialisasi akun Administrator utama di Supabase',
+    });
+    return adminUser;
   }
+
+  // Check pre-registered user_invites matching email
+  const invites = await sbSelect<Record<string, unknown>>(
+    'user_invites',
+    `email=eq.${encodeURIComponent(email)}&limit=10`
+  );
+  const unclaimed = invites.find((inv) => !inv.claimed_uid);
+
+  if (unclaimed) {
+    const invId = String(unclaimed.id);
+    const nama = clip(String(unclaimed.nama_lengkap || displayName || email), 120);
+    const stamp = nowIso();
+    const role = (unclaimed.role as UserRole) || 'GURU';
+    const aktif = Boolean(unclaimed.aktif);
+    const guru_id = (unclaimed.guru_id as string | null) ?? null;
+    const siswa_id = (unclaimed.siswa_id as string | null) ?? null;
+
+    await sbUpsert(
+      'users',
+      {
+        id: sbUser.id,
+        uid: sbUser.id,
+        email,
+        nama_lengkap: nama,
+        role,
+        aktif,
+        guru_id,
+        siswa_id,
+        invite_id: invId,
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      'id'
+    );
+    await sbUpdate('user_invites', `id=eq.${encodeURIComponent(invId)}`, {
+      claimed_uid: sbUser.id,
+      updated_at: stamp,
+    });
+
+    const authUser: AuthUser = {
+      id: sbUser.id,
+      uid: sbUser.id,
+      email,
+      nama_lengkap: nama,
+      role,
+      aktif,
+      guru_id,
+      siswa_id,
+    };
+    writeCachedUserProfile(authUser);
+    if (authUser.role === 'ADMIN' && authUser.aktif) {
+      try {
+        await seedDefaultCurriculumAndClassesOnce();
+      } catch {}
+    }
+    return authUser;
+  }
+
+  // Uninvited login -> create inactive SISWA record awaiting admin activation
+  const fallbackName = clip(displayName || email.split('@')[0] || 'Pengguna Baru', 120);
+  const stamp = nowIso();
+  await sbUpsert(
+    'users',
+    {
+      id: sbUser.id,
+      uid: sbUser.id,
+      email,
+      nama_lengkap: fallbackName,
+      role: 'SISWA',
+      aktif: false,
+      guru_id: null,
+      siswa_id: null,
+      created_at: stamp,
+      updated_at: stamp,
+    },
+    'id'
+  );
+  const newUser: AuthUser = {
+    id: sbUser.id,
+    uid: sbUser.id,
+    email,
+    nama_lengkap: fallbackName,
+    role: 'SISWA',
+    aktif: false,
+    guru_id: null,
+    siswa_id: null,
+  };
+  writeCachedUserProfile(newUser);
+  return newUser;
 }
 
 export async function fetchUsersAndInvites(): Promise<{
   users: UserAccount[];
   invites: UserInviteItem[];
 }> {
-  try {
-    const [uSnap, iSnap, gSnap, sSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(300))),
-      getDocs(query(collection(db, 'user_invites'), limit(300))),
-      getDocs(query(collection(db, 'guru'), limit(200))),
-      getDocs(query(collection(db, 'siswa'), limit(500))),
-    ]);
+  const [uRows, iRows, gRows, sRows] = await Promise.all([
+    sbSelect<Record<string, unknown>>('users', 'limit=300'),
+    sbSelect<Record<string, unknown>>('user_invites', 'limit=300'),
+    sbSelect<Record<string, unknown>>('guru', 'select=id,nama&limit=200'),
+    sbSelect<Record<string, unknown>>('siswa', 'select=id,nama,nama_kelas&limit=500'),
+  ]);
 
-    const guruMap = new Map<string, string>();
-    gSnap.docs.forEach((d) => guruMap.set(d.id, String(d.data().nama ?? '')));
+  const guruMap = new Map<string, string>();
+  gRows.forEach((d) => guruMap.set(String(d.id), String(d.nama ?? '')));
 
-    const siswaMap = new Map<string, { nama: string; nama_kelas: string | null }>();
-    sSnap.docs.forEach((d) =>
-      siswaMap.set(d.id, {
-        nama: String(d.data().nama ?? ''),
-        nama_kelas: (d.data().nama_kelas as string | null) ?? null,
-      })
-    );
+  const siswaMap = new Map<string, { nama: string; nama_kelas: string | null }>();
+  sRows.forEach((d) =>
+    siswaMap.set(String(d.id), {
+      nama: String(d.nama ?? ''),
+      nama_kelas: (d.nama_kelas as string | null) ?? null,
+    })
+  );
 
-    const users: UserAccount[] = uSnap.docs.map((d) => {
-      const data = d.data();
+  const users: UserAccount[] = uRows.map((data) => {
+    const id = String(data.id);
+    const guruId = (data.guru_id as string | null) ?? null;
+    const siswaId = (data.siswa_id as string | null) ?? null;
+    const sInfo = siswaId ? siswaMap.get(siswaId) : undefined;
+    return {
+      id,
+      uid: String(data.uid ?? id),
+      email: String(data.email ?? ''),
+      nama_lengkap: String(data.nama_lengkap ?? ''),
+      role: (data.role as UserRole) || 'SISWA',
+      aktif: Boolean(data.aktif),
+      guru_id: guruId,
+      siswa_id: siswaId,
+      nama_guru: guruId ? guruMap.get(guruId) || null : null,
+      nama_siswa: sInfo?.nama || null,
+      nama_kelas: sInfo?.nama_kelas || null,
+      createdAt: formatTs(data.created_at),
+      updatedAt: formatTs(data.updated_at),
+    };
+  });
+
+  const invites: UserInviteItem[] = iRows
+    .filter((d) => !d.claimed_uid)
+    .map((data) => {
       const guruId = (data.guru_id as string | null) ?? null;
       const siswaId = (data.siswa_id as string | null) ?? null;
       const sInfo = siswaId ? siswaMap.get(siswaId) : undefined;
       return {
-        id: d.id,
-        uid: String(data.uid ?? d.id),
+        id: String(data.id),
         email: String(data.email ?? ''),
         nama_lengkap: String(data.nama_lengkap ?? ''),
         role: (data.role as UserRole) || 'SISWA',
         aktif: Boolean(data.aktif),
         guru_id: guruId,
         siswa_id: siswaId,
+        claimed_uid: null,
         nama_guru: guruId ? guruMap.get(guruId) || null : null,
         nama_siswa: sInfo?.nama || null,
         nama_kelas: sInfo?.nama_kelas || null,
-        createdAt: formatTs(data.createdAt),
-        updatedAt: formatTs(data.updatedAt),
       };
     });
 
-    const invites: UserInviteItem[] = iSnap.docs
-      .filter((d) => d.data().claimed_uid === null)
-      .map((d) => {
-        const data = d.data();
-        const guruId = (data.guru_id as string | null) ?? null;
-        const siswaId = (data.siswa_id as string | null) ?? null;
-        const sInfo = siswaId ? siswaMap.get(siswaId) : undefined;
-        return {
-          id: d.id,
-          email: String(data.email ?? ''),
-          nama_lengkap: String(data.nama_lengkap ?? ''),
-          role: (data.role as UserRole) || 'SISWA',
-          aktif: Boolean(data.aktif),
-          guru_id: guruId,
-          siswa_id: siswaId,
-          claimed_uid: null,
-          nama_guru: guruId ? guruMap.get(guruId) || null : null,
-          nama_siswa: sInfo?.nama || null,
-          nama_kelas: sInfo?.nama_kelas || null,
-        };
-      });
+  const roleRank: Record<UserRole, number> = { ADMIN: 1, GURU: 2, SISWA: 3 };
+  users.sort(
+    (a, b) => roleRank[a.role] - roleRank[b.role] || a.nama_lengkap.localeCompare(b.nama_lengkap)
+  );
+  invites.sort(
+    (a, b) => roleRank[a.role] - roleRank[b.role] || a.nama_lengkap.localeCompare(b.nama_lengkap)
+  );
 
-    const roleRank: Record<UserRole, number> = { ADMIN: 1, GURU: 2, SISWA: 3 };
-    users.sort((a, b) => roleRank[a.role] - roleRank[b.role] || a.nama_lengkap.localeCompare(b.nama_lengkap));
-    invites.sort((a, b) => roleRank[a.role] - roleRank[b.role] || a.nama_lengkap.localeCompare(b.nama_lengkap));
-
-    return { users, invites };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'users');
-  }
+  return { users, invites };
 }
 
 export async function createUserInvite(
@@ -815,35 +836,32 @@ export async function createUserInvite(
   actor: AuthUser
 ): Promise<string> {
   const email = clip(payload.email.toLowerCase(), 200);
-  if (!email.includes('@')) throw new Error('Alamat email Google tidak valid.');
+  if (!email.includes('@')) throw new Error('Alamat email tidak valid.');
   const nama_lengkap = clip(payload.nama_lengkap, 120);
   if (nama_lengkap.length < 2) throw new Error('Nama lengkap wajib diisi.');
 
   const inviteId = newId('inv');
-  const path = `user_invites/${inviteId}`;
-  try {
-    await setDoc(doc(db, 'user_invites', inviteId), {
-      email,
-      nama_lengkap,
-      role: payload.role,
-      aktif: Boolean(payload.aktif),
-      guru_id: payload.role === 'GURU' && payload.guru_id ? payload.guru_id : null,
-      siswa_id: payload.role === 'SISWA' && payload.siswa_id ? payload.siswa_id : null,
-      claimed_uid: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'UNDANG_PENGGUNA',
-      entitas: 'user_invites',
-      entitasId: inviteId,
-      detail: `Menambahkan akses email ${email} (${payload.role})`,
-    });
-    return inviteId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  const stamp = nowIso();
+  await sbInsert('user_invites', {
+    id: inviteId,
+    email,
+    nama_lengkap,
+    role: payload.role,
+    aktif: Boolean(payload.aktif),
+    guru_id: payload.role === 'GURU' && payload.guru_id ? payload.guru_id : null,
+    siswa_id: payload.role === 'SISWA' && payload.siswa_id ? payload.siswa_id : null,
+    claimed_uid: null,
+    created_at: stamp,
+    updated_at: stamp,
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'UNDANG_PENGGUNA',
+    entitas: 'user_invites',
+    entitasId: inviteId,
+    detail: `Menambahkan akses email ${email} (${payload.role})`,
+  });
+  return inviteId;
 }
 
 export async function updateUserAccount(
@@ -860,150 +878,118 @@ export async function updateUserAccount(
   if (userId === actor.uid && !payload.aktif) {
     throw new Error('Anda tidak dapat menonaktifkan akun Anda sendiri.');
   }
-  const path = `users/${userId}`;
-  try {
-    await updateDoc(doc(db, 'users', userId), {
-      nama_lengkap: clip(payload.nama_lengkap, 120),
-      role: payload.role,
-      aktif: Boolean(payload.aktif),
-      guru_id: payload.role === 'GURU' && payload.guru_id ? payload.guru_id : null,
-      siswa_id: payload.role === 'SISWA' && payload.siswa_id ? payload.siswa_id : null,
-      updatedAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'UBAH_PENGGUNA',
-      entitas: 'users',
-      entitasId: userId,
-      detail: `Memperbarui peran=${payload.role}, aktif=${payload.aktif}`,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await sbUpdate('users', `id=eq.${encodeURIComponent(userId)}`, {
+    nama_lengkap: clip(payload.nama_lengkap, 120),
+    role: payload.role,
+    aktif: Boolean(payload.aktif),
+    guru_id: payload.role === 'GURU' && payload.guru_id ? payload.guru_id : null,
+    siswa_id: payload.role === 'SISWA' && payload.siswa_id ? payload.siswa_id : null,
+    updated_at: nowIso(),
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'UBAH_PENGGUNA',
+    entitas: 'users',
+    entitasId: userId,
+    detail: `Memperbarui peran=${payload.role}, aktif=${payload.aktif}`,
+  });
 }
 
 export async function deleteUserAccount(userId: string, actor: AuthUser): Promise<void> {
   if (userId === actor.uid) {
     throw new Error('Tidak dapat menghapus akun yang sedang digunakan.');
   }
-  const path = `users/${userId}`;
-  try {
-    await deleteDoc(doc(db, 'users', userId));
-    await writeActivityLog({
-      user: actor,
-      aksi: 'HAPUS_PENGGUNA',
-      entitas: 'users',
-      entitasId: userId,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('users', `id=eq.${encodeURIComponent(userId)}`);
+  await writeActivityLog({
+    user: actor,
+    aksi: 'HAPUS_PENGGUNA',
+    entitas: 'users',
+    entitasId: userId,
+  });
 }
 
 export async function deleteUserInvite(inviteId: string, actor: AuthUser): Promise<void> {
-  const path = `user_invites/${inviteId}`;
-  try {
-    await deleteDoc(doc(db, 'user_invites', inviteId));
-    await writeActivityLog({
-      user: actor,
-      aksi: 'HAPUS_UNDANGAN',
-      entitas: 'user_invites',
-      entitasId: inviteId,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('user_invites', `id=eq.${encodeURIComponent(inviteId)}`);
+  await writeActivityLog({
+    user: actor,
+    aksi: 'HAPUS_UNDANGAN',
+    entitas: 'user_invites',
+    entitasId: inviteId,
+  });
 }
 
 // ==================== LOG AKTIVITAS ====================
 
 export async function fetchLogs(maxItems = 150): Promise<LogAktivitasItem[]> {
-  try {
-    const q = query(
-      collection(db, 'log_aktivitas'),
-      orderBy('createdAt', 'desc'),
-      limit(Math.min(maxItems, 300))
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        user_id: String(data.user_id ?? ''),
-        username: String(data.username ?? ''),
-        role: String(data.role ?? ''),
-        aksi: String(data.aksi ?? ''),
-        entitas: String(data.entitas ?? ''),
-        entitas_id: String(data.entitas_id ?? ''),
-        detail: String(data.detail ?? ''),
-        created_at: formatTs(data.createdAt),
-      };
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'log_aktivitas');
-  }
+  const limitNum = Math.min(Math.max(maxItems, 1), 300);
+  const rows = await sbSelect<Record<string, unknown>>(
+    'log_aktivitas',
+    `order=created_at.desc&limit=${limitNum}`
+  );
+  return rows.map((data) => ({
+    id: String(data.id),
+    user_id: String(data.user_id ?? ''),
+    username: String(data.username ?? ''),
+    role: String(data.role ?? ''),
+    aksi: String(data.aksi ?? ''),
+    entitas: String(data.entitas ?? ''),
+    entitas_id: String(data.entitas_id ?? ''),
+    detail: String(data.detail ?? ''),
+    created_at: formatTs(data.created_at),
+  }));
 }
 
 // ==================== KELAS, GURU, SISWA, MASTER HAFALAN ====================
 
 export async function fetchKelasList(user?: AuthUser): Promise<KelasItem[]> {
-  try {
-    let assignedKelasIds: string[] = [];
-    let resolvedGuruId = user?.guru_id;
+  let assignedKelasIds: string[] = [];
+  let resolvedGuruId = user?.guru_id;
 
-    if (user?.role === 'GURU') {
-      if (!resolvedGuruId && user.email) {
-        const gQuery = query(collection(db, 'guru'), where('email', '==', user.email.toLowerCase()), limit(1));
-        const gSnap = await getDocs(gQuery);
-        if (!gSnap.empty) {
-          resolvedGuruId = gSnap.docs[0].id;
-          const d = gSnap.docs[0].data();
-          if (Array.isArray(d.kelas_ids)) {
-            assignedKelasIds = d.kelas_ids.map(String);
-          }
-        }
-      } else if (resolvedGuruId) {
-        const gSnap = await getDoc(doc(db, 'guru', resolvedGuruId));
-        if (gSnap.exists()) {
-          const d = gSnap.data();
-          if (Array.isArray(d.kelas_ids)) {
-            assignedKelasIds = d.kelas_ids.map(String);
-          }
-        }
+  if (user?.role === 'GURU') {
+    if (!resolvedGuruId && user.email) {
+      const gRow = await sbSelectOne<Record<string, unknown>>(
+        'guru',
+        `select=id,kelas_ids&email=eq.${encodeURIComponent(user.email.toLowerCase())}`
+      );
+      if (gRow) {
+        resolvedGuruId = String(gRow.id);
+        assignedKelasIds = toStringArray(gRow.kelas_ids);
+      }
+    } else if (resolvedGuruId) {
+      const gRow = await sbSelectOne<Record<string, unknown>>(
+        'guru',
+        `select=id,kelas_ids&id=eq.${encodeURIComponent(resolvedGuruId)}`
+      );
+      if (gRow) {
+        assignedKelasIds = toStringArray(gRow.kelas_ids);
       }
     }
-
-    const q = query(
-      collection(db, 'kelas'),
-      where('tingkat', '>=', 1),
-      where('tingkat', '<=', 6),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    let rows: KelasItem[] = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        nama_kelas: String(data.nama_kelas ?? ''),
-        tingkat: Number(data.tingkat ?? 1),
-        wali_kelas: String(data.wali_kelas ?? ''),
-        tahun_pelajaran: String(data.tahun_pelajaran ?? '2026/2027'),
-      };
-    });
-
-    if (user?.role === 'GURU') {
-      if (assignedKelasIds.length > 0) {
-        rows = rows.filter((k) => assignedKelasIds.includes(k.id));
-      } else {
-        return [];
-      }
-    }
-
-    rows.sort((a, b) => a.tingkat - b.tingkat || a.nama_kelas.localeCompare(b.nama_kelas));
-    return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'kelas');
   }
+
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'kelas',
+    'order=tingkat.asc,nama_kelas.asc&limit=100'
+  );
+  let rows: KelasItem[] = rawRows.map((data) => ({
+    id: String(data.id),
+    nama_kelas: String(data.nama_kelas ?? ''),
+    tingkat: toNumber(data.tingkat, 1),
+    wali_kelas: String(data.wali_kelas ?? ''),
+    tahun_pelajaran: String(data.tahun_pelajaran ?? '2026/2027'),
+    murojaah_master_ids: toStringArray(data.murojaah_master_ids),
+    murojaah_catatan: typeof data.murojaah_catatan === 'string' ? data.murojaah_catatan : '',
+  }));
+
+  if (user?.role === 'GURU') {
+    if (assignedKelasIds.length > 0) {
+      rows = rows.filter((k) => assignedKelasIds.includes(k.id));
+    } else {
+      return [];
+    }
+  }
+
+  rows.sort((a, b) => a.tingkat - b.tingkat || a.nama_kelas.localeCompare(b.nama_kelas));
+  return rows;
 }
 
 export async function saveKelas(
@@ -1017,90 +1003,116 @@ export async function saveKelas(
     throw new Error('Nama kelas dan tingkat (1–6) wajib diisi dengan benar.');
   }
   const docId = id || newId('kls');
-  const path = `kelas/${docId}`;
-  try {
-    if (id) {
-      await updateDoc(doc(db, 'kelas', docId), {
-        nama_kelas,
-        tingkat,
-        wali_kelas: clip(payload.wali_kelas, 120),
-        tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'kelas', docId), {
-        nama_kelas,
-        tingkat,
-        wali_kelas: clip(payload.wali_kelas, 120),
-        tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await writeActivityLog({
-      user: actor,
-      aksi: id ? 'UBAH_KELAS' : 'TAMBAH_KELAS',
-      entitas: 'kelas',
-      entitasId: docId,
-      detail: `Kelas ${nama_kelas} (Tingkat ${tingkat})`,
+  const stamp = nowIso();
+  if (id) {
+    await sbUpdate('kelas', `id=eq.${encodeURIComponent(docId)}`, {
+      nama_kelas,
+      tingkat,
+      wali_kelas: clip(payload.wali_kelas, 120),
+      tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
+      updated_at: stamp,
     });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, id ? OperationType.UPDATE : OperationType.CREATE, path);
+  } else {
+    await sbInsert('kelas', {
+      id: docId,
+      nama_kelas,
+      tingkat,
+      wali_kelas: clip(payload.wali_kelas, 120),
+      tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
+      murojaah_master_ids: [],
+      murojaah_catatan: '',
+      created_at: stamp,
+      updated_at: stamp,
+    });
   }
+  await writeActivityLog({
+    user: actor,
+    aksi: id ? 'UBAH_KELAS' : 'TAMBAH_KELAS',
+    entitas: 'kelas',
+    entitasId: docId,
+    detail: `Kelas ${nama_kelas} (Tingkat ${tingkat})`,
+  });
+  return docId;
+}
+
+export async function saveKelasMurojaahConfig(
+  kelasId: string,
+  namaKelas: string,
+  payload: { masterIds: string[]; catatan: string },
+  actor: AuthUser
+): Promise<{ murojaah_master_ids: string[]; murojaah_catatan: string }> {
+  const cleanIds = Array.from(
+    new Set(payload.masterIds.map((id) => clip(id, 128)).filter(Boolean))
+  ).slice(0, 100);
+  const cleanCatatan = clip(payload.catatan, 300);
+
+  await sbUpdate('kelas', `id=eq.${encodeURIComponent(kelasId)}`, {
+    murojaah_master_ids: cleanIds,
+    murojaah_catatan: cleanCatatan,
+    updated_at: nowIso(),
+  });
+  try {
+    localStorage.removeItem('sikha_portal_kelas');
+  } catch {
+    // ignore storage errors
+  }
+  await writeActivityLog({
+    user: actor,
+    aksi: 'ATUR_SURAT_MUROJAAH_KELAS',
+    entitas: 'kelas',
+    entitasId: kelasId,
+    detail:
+      cleanIds.length > 0
+        ? `Kelas ${namaKelas}: membatasi ${cleanIds.length} surat/materi pada link murojaah`
+        : `Kelas ${namaKelas}: menampilkan semua surat/materi pada link murojaah`,
+  });
+  return {
+    murojaah_master_ids: cleanIds,
+    murojaah_catatan: cleanCatatan,
+  };
 }
 
 export async function deleteKelas(id: string, actor: AuthUser): Promise<void> {
-  const path = `kelas/${id}`;
-  try {
-    await deleteDoc(doc(db, 'kelas', id));
-    await writeActivityLog({ user: actor, aksi: 'HAPUS_KELAS', entitas: 'kelas', entitasId: id });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('kelas', `id=eq.${encodeURIComponent(id)}`);
+  await writeActivityLog({ user: actor, aksi: 'HAPUS_KELAS', entitas: 'kelas', entitasId: id });
 }
 
 export async function fetchGuruList(user: AuthUser): Promise<GuruItem[]> {
-  try {
-    if (user.role === 'SISWA') return [];
-    if (user.role === 'GURU') {
-      if (!user.guru_id) return [];
-      const snap = await getDoc(doc(db, 'guru', user.guru_id));
-      if (!snap.exists()) return [];
-      const d = snap.data();
-      return [
-        {
-          id: snap.id,
-          nip: String(d.nip ?? ''),
-          nama: String(d.nama ?? ''),
-          no_hp: String(d.no_hp ?? ''),
-          email: String(d.email ?? ''),
-          spesialisasi: String(d.spesialisasi ?? "Tahfidz Al-Qur'an"),
-          aktif: Boolean(d.aktif),
-          kelas_ids: Array.isArray(d.kelas_ids) ? d.kelas_ids.map(String) : [],
-        },
-      ];
-    }
-
-    const snap = await getDocs(query(collection(db, 'guru'), limit(200)));
-    const rows: GuruItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
+  if (user.role === 'SISWA') return [];
+  if (user.role === 'GURU') {
+    if (!user.guru_id) return [];
+    const d = await sbSelectOne<Record<string, unknown>>(
+      'guru',
+      `id=eq.${encodeURIComponent(user.guru_id)}`
+    );
+    if (!d) return [];
+    return [
+      {
+        id: String(d.id),
         nip: String(d.nip ?? ''),
         nama: String(d.nama ?? ''),
         no_hp: String(d.no_hp ?? ''),
         email: String(d.email ?? ''),
         spesialisasi: String(d.spesialisasi ?? "Tahfidz Al-Qur'an"),
         aktif: Boolean(d.aktif),
-        kelas_ids: Array.isArray(d.kelas_ids) ? d.kelas_ids.map(String) : [],
-      };
-    });
-    rows.sort((a, b) => a.nama.localeCompare(b.nama));
-    return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'guru');
+        kelas_ids: toStringArray(d.kelas_ids),
+      },
+    ];
   }
+
+  const rawRows = await sbSelect<Record<string, unknown>>('guru', 'order=nama.asc&limit=200');
+  const rows: GuruItem[] = rawRows.map((d) => ({
+    id: String(d.id),
+    nip: String(d.nip ?? ''),
+    nama: String(d.nama ?? ''),
+    no_hp: String(d.no_hp ?? ''),
+    email: String(d.email ?? ''),
+    spesialisasi: String(d.spesialisasi ?? "Tahfidz Al-Qur'an"),
+    aktif: Boolean(d.aktif),
+    kelas_ids: toStringArray(d.kelas_ids),
+  }));
+  rows.sort((a, b) => a.nama.localeCompare(b.nama));
+  return rows;
 }
 
 export async function saveGuru(
@@ -1121,168 +1133,122 @@ export async function saveGuru(
   const nama = clip(payload.nama, 120);
   if (nama.length < 2) throw new Error('Nama guru wajib diisi.');
   const docId = id || newId('guru');
-  const path = `guru/${docId}`;
-  try {
-    const guruBody = {
-      nip: clip(payload.nip, 40),
-      nama,
-      no_hp: clip(payload.no_hp, 30),
-      email: clip(payload.email, 200),
-      spesialisasi: clip(payload.spesialisasi || "Tahfidz Al-Qur'an", 120),
-      aktif: Boolean(payload.aktif),
-      kelas_ids: Array.isArray(payload.kelas_ids) ? payload.kelas_ids : [],
-    };
+  const stamp = nowIso();
+  const guruBody = {
+    nip: clip(payload.nip, 40),
+    nama,
+    no_hp: clip(payload.no_hp, 30),
+    email: clip(payload.email.toLowerCase(), 200),
+    spesialisasi: clip(payload.spesialisasi || "Tahfidz Al-Qur'an", 120),
+    aktif: Boolean(payload.aktif),
+    kelas_ids: Array.isArray(payload.kelas_ids) ? payload.kelas_ids : [],
+  };
 
-    if (id) {
-      await updateDoc(doc(db, 'guru', docId), {
-        ...guruBody,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'guru', docId), {
-        id: docId,
-        ...guruBody,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (payload.createInvite && payload.inviteEmail?.includes('@')) {
-        await createUserInvite(
-          {
-            email: payload.inviteEmail,
-            nama_lengkap: nama,
-            role: 'GURU',
-            aktif: true,
-            guru_id: docId,
-            siswa_id: null,
-          },
-          actor
-        );
-      }
-    }
-    await writeActivityLog({
-      user: actor,
-      aksi: id ? 'UBAH_GURU' : 'TAMBAH_GURU',
-      entitas: 'guru',
-      entitasId: docId,
-      detail: nama,
+  if (id) {
+    await sbUpdate('guru', `id=eq.${encodeURIComponent(docId)}`, {
+      ...guruBody,
+      updated_at: stamp,
     });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, id ? OperationType.UPDATE : OperationType.CREATE, path);
+  } else {
+    await sbInsert('guru', {
+      id: docId,
+      ...guruBody,
+      created_at: stamp,
+      updated_at: stamp,
+    });
+    if (payload.createInvite && payload.inviteEmail?.includes('@')) {
+      await createUserInvite(
+        {
+          email: payload.inviteEmail,
+          nama_lengkap: nama,
+          role: 'GURU',
+          aktif: true,
+          guru_id: docId,
+          siswa_id: null,
+        },
+        actor
+      );
+    }
   }
+  await writeActivityLog({
+    user: actor,
+    aksi: id ? 'UBAH_GURU' : 'TAMBAH_GURU',
+    entitas: 'guru',
+    entitasId: docId,
+    detail: nama,
+  });
+  return docId;
 }
 
 export async function deleteGuru(id: string, actor: AuthUser): Promise<void> {
-  const path = `guru/${id}`;
-  try {
-    await deleteDoc(doc(db, 'guru', id));
-    await writeActivityLog({ user: actor, aksi: 'HAPUS_GURU', entitas: 'guru', entitasId: id });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('guru', `id=eq.${encodeURIComponent(id)}`);
+  await writeActivityLog({ user: actor, aksi: 'HAPUS_GURU', entitas: 'guru', entitasId: id });
+}
+
+function mapSiswaRow(d: Record<string, unknown>): SiswaItem {
+  return {
+    id: String(d.id),
+    nisn: String(d.nisn ?? ''),
+    nis: String(d.nis ?? ''),
+    nama: String(d.nama ?? ''),
+    jenis_kelamin: d.jenis_kelamin === 'P' ? 'P' : 'L',
+    kelas_id: (d.kelas_id as string | null) ?? null,
+    nama_kelas: (d.nama_kelas as string | null) ?? null,
+    tingkat: toNullableNumber(d.tingkat),
+    guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
+    nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
+    nama_wali: String(d.nama_wali ?? ''),
+    no_hp_wali: String(d.no_hp_wali ?? ''),
+    aktif: Boolean(d.aktif),
+  };
 }
 
 export async function fetchSiswaList(user: AuthUser): Promise<SiswaItem[]> {
-  try {
-    if (user.role === 'SISWA') {
-      if (!user.siswa_id) return [];
-      const snap = await getDoc(doc(db, 'siswa', user.siswa_id));
-      if (!snap.exists()) return [];
-      const d = snap.data();
-      return [
-        {
-          id: snap.id,
-          nisn: String(d.nisn ?? ''),
-          nis: String(d.nis ?? ''),
-          nama: String(d.nama ?? ''),
-          jenis_kelamin: d.jenis_kelamin === 'P' ? 'P' : 'L',
-          kelas_id: (d.kelas_id as string | null) ?? null,
-          nama_kelas: (d.nama_kelas as string | null) ?? null,
-          tingkat: typeof d.tingkat === 'number' ? d.tingkat : null,
-          guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-          nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-          nama_wali: String(d.nama_wali ?? ''),
-          no_hp_wali: String(d.no_hp_wali ?? ''),
-          aktif: Boolean(d.aktif),
-        },
-      ];
-    }
+  if (user.role === 'SISWA') {
+    if (!user.siswa_id) return [];
+    const d = await sbSelectOne<Record<string, unknown>>(
+      'siswa',
+      `id=eq.${encodeURIComponent(user.siswa_id)}`
+    );
+    return d ? [mapSiswaRow(d)] : [];
+  }
 
-    if (user.role === 'GURU') {
-      let resolvedGuruId = user.guru_id;
-      let assignedKelasIds: string[] = [];
-      if (!resolvedGuruId && user.email) {
-        const gQuery = query(collection(db, 'guru'), where('email', '==', user.email.toLowerCase()), limit(1));
-        const gSnap = await getDocs(gQuery);
-        if (!gSnap.empty) {
-          resolvedGuruId = gSnap.docs[0].id;
-          const d = gSnap.docs[0].data();
-          if (Array.isArray(d.kelas_ids)) {
-            assignedKelasIds = d.kelas_ids.map(String);
-          }
-        }
-      } else if (resolvedGuruId) {
-        const gSnap = await getDoc(doc(db, 'guru', resolvedGuruId));
-        const gData = gSnap.exists() ? gSnap.data() : null;
-        if (gData && Array.isArray(gData.kelas_ids)) {
-          assignedKelasIds = gData.kelas_ids.map(String);
-        }
-      }
-
-      const snap = await getDocs(query(collection(db, 'siswa'), limit(500)));
-      let rows: SiswaItem[] = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: docSnap.id,
-          nisn: String(d.nisn ?? ''),
-          nis: String(d.nis ?? ''),
-          nama: String(d.nama ?? ''),
-          jenis_kelamin: d.jenis_kelamin === 'P' ? 'P' : 'L',
-          kelas_id: (d.kelas_id as string | null) ?? null,
-          nama_kelas: (d.nama_kelas as string | null) ?? null,
-          tingkat: typeof d.tingkat === 'number' ? d.tingkat : null,
-          guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-          nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-          nama_wali: String(d.nama_wali ?? ''),
-          no_hp_wali: String(d.no_hp_wali ?? ''),
-          aktif: Boolean(d.aktif),
-        };
-      });
-
-      if (assignedKelasIds.length > 0) {
-        rows = rows.filter((s) => (s.kelas_id && assignedKelasIds.includes(s.kelas_id)) || s.guru_tahfidz_id === resolvedGuruId);
-      } else if (resolvedGuruId) {
-        rows = rows.filter((s) => s.guru_tahfidz_id === resolvedGuruId);
-      }
-
-      rows.sort(
-        (a, b) =>
-          (a.tingkat ?? 99) - (b.tingkat ?? 99) ||
-          (a.nama_kelas || '').localeCompare(b.nama_kelas || '') ||
-          a.nama.localeCompare(b.nama)
+  if (user.role === 'GURU') {
+    let resolvedGuruId = user.guru_id;
+    let assignedKelasIds: string[] = [];
+    if (!resolvedGuruId && user.email) {
+      const gRow = await sbSelectOne<Record<string, unknown>>(
+        'guru',
+        `select=id,kelas_ids&email=eq.${encodeURIComponent(user.email.toLowerCase())}`
       );
-      return rows;
+      if (gRow) {
+        resolvedGuruId = String(gRow.id);
+        assignedKelasIds = toStringArray(gRow.kelas_ids);
+      }
+    } else if (resolvedGuruId) {
+      const gRow = await sbSelectOne<Record<string, unknown>>(
+        'guru',
+        `select=id,kelas_ids&id=eq.${encodeURIComponent(resolvedGuruId)}`
+      );
+      if (gRow) {
+        assignedKelasIds = toStringArray(gRow.kelas_ids);
+      }
     }
 
-    const snap = await getDocs(query(collection(db, 'siswa'), limit(500)));
-    const rows: SiswaItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        nisn: String(d.nisn ?? ''),
-        nis: String(d.nis ?? ''),
-        nama: String(d.nama ?? ''),
-        jenis_kelamin: d.jenis_kelamin === 'P' ? 'P' : 'L',
-        kelas_id: (d.kelas_id as string | null) ?? null,
-        nama_kelas: (d.nama_kelas as string | null) ?? null,
-        tingkat: typeof d.tingkat === 'number' ? d.tingkat : null,
-        guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-        nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-        nama_wali: String(d.nama_wali ?? ''),
-        no_hp_wali: String(d.no_hp_wali ?? ''),
-        aktif: Boolean(d.aktif),
-      };
-    });
+    const rawRows = await sbSelect<Record<string, unknown>>('siswa', 'limit=1000');
+    let rows = rawRows.map(mapSiswaRow);
+    if (assignedKelasIds.length > 0) {
+      rows = rows.filter(
+        (s) =>
+          (s.kelas_id && assignedKelasIds.includes(s.kelas_id)) ||
+          s.guru_tahfidz_id === resolvedGuruId
+      );
+    } else if (resolvedGuruId) {
+      rows = rows.filter((s) => s.guru_tahfidz_id === resolvedGuruId);
+    } else {
+      return [];
+    }
+
     rows.sort(
       (a, b) =>
         (a.tingkat ?? 99) - (b.tingkat ?? 99) ||
@@ -1290,11 +1256,18 @@ export async function fetchSiswaList(user: AuthUser): Promise<SiswaItem[]> {
         a.nama.localeCompare(b.nama)
     );
     return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'siswa');
   }
-}
 
+  const rawRows = await sbSelect<Record<string, unknown>>('siswa', 'limit=1000');
+  const rows = rawRows.map(mapSiswaRow);
+  rows.sort(
+    (a, b) =>
+      (a.tingkat ?? 99) - (b.tingkat ?? 99) ||
+      (a.nama_kelas || '').localeCompare(b.nama_kelas || '') ||
+      a.nama.localeCompare(b.nama)
+  );
+  return rows;
+}
 
 export async function saveSiswa(
   id: string | null,
@@ -1319,105 +1292,75 @@ export async function saveSiswa(
   const nama = clip(payload.nama, 120);
   if (nama.length < 2) throw new Error('Nama siswa wajib diisi.');
   const docId = id || newId('sis');
-  const path = `siswa/${docId}`;
-  try {
-    const dataBody = {
-      nisn: clip(payload.nisn, 30),
-      nis: clip(payload.nis, 30),
-      nama,
-      jenis_kelamin: payload.jenis_kelamin === 'P' ? 'P' : 'L',
-      kelas_id: payload.kelas_id || null,
-      nama_kelas: payload.nama_kelas ? clip(payload.nama_kelas, 30) : null,
-      tingkat: typeof payload.tingkat === 'number' ? payload.tingkat : null,
-      guru_tahfidz_id: payload.guru_tahfidz_id || null,
-      nama_guru_tahfidz: payload.nama_guru_tahfidz ? clip(payload.nama_guru_tahfidz, 120) : null,
-      nama_wali: clip(payload.nama_wali, 120),
-      no_hp_wali: clip(payload.no_hp_wali, 30),
-      aktif: Boolean(payload.aktif),
-      updatedAt: serverTimestamp(),
-    };
+  const stamp = nowIso();
+  const dataBody = {
+    nisn: clip(payload.nisn, 30),
+    nis: clip(payload.nis, 30),
+    nama,
+    jenis_kelamin: payload.jenis_kelamin === 'P' ? 'P' : 'L',
+    kelas_id: payload.kelas_id || null,
+    nama_kelas: payload.nama_kelas ? clip(payload.nama_kelas, 30) : null,
+    tingkat: typeof payload.tingkat === 'number' ? payload.tingkat : null,
+    guru_tahfidz_id: payload.guru_tahfidz_id || null,
+    nama_guru_tahfidz: payload.nama_guru_tahfidz ? clip(payload.nama_guru_tahfidz, 120) : null,
+    nama_wali: clip(payload.nama_wali, 120),
+    no_hp_wali: clip(payload.no_hp_wali, 30),
+    aktif: Boolean(payload.aktif),
+    updated_at: stamp,
+  };
 
-    if (id) {
-      await updateDoc(doc(db, 'siswa', docId), dataBody);
-      // Sync denormalized guru_tahfidz_id on student's related documents if needed
-      const [tSnap, sSnap, lSnap] = await Promise.all([
-        getDocs(query(collection(db, 'target_hafalan'), where('siswa_id', '==', docId), limit(200))),
-        getDocs(query(collection(db, 'setoran_sekolah'), where('siswa_id', '==', docId), limit(200))),
-        getDocs(query(collection(db, 'laporan_rumah'), where('siswa_id', '==', docId), limit(200))),
-      ]);
-      const batch = writeBatch(db);
-      let hasChanges = false;
-      tSnap.docs.forEach((d) => {
-        if (d.data().guru_tahfidz_id !== dataBody.guru_tahfidz_id) {
-          batch.update(d.ref, {
-            guru_tahfidz_id: dataBody.guru_tahfidz_id,
-            nama_guru_tahfidz: dataBody.nama_guru_tahfidz,
-            updatedAt: serverTimestamp(),
-          });
-          hasChanges = true;
-        }
-      });
-      sSnap.docs.forEach((d) => {
-        if (d.data().guru_tahfidz_id !== dataBody.guru_tahfidz_id) {
-          batch.update(d.ref, { guru_tahfidz_id: dataBody.guru_tahfidz_id });
-          hasChanges = true;
-        }
-      });
-      lSnap.docs.forEach((d) => {
-        if (d.data().guru_tahfidz_id !== dataBody.guru_tahfidz_id) {
-          batch.update(d.ref, {
-            guru_tahfidz_id: dataBody.guru_tahfidz_id,
-            nama_guru_tahfidz: dataBody.nama_guru_tahfidz,
-            updatedAt: serverTimestamp(),
-          });
-          hasChanges = true;
-        }
-      });
-      if (hasChanges) {
-        await batch.commit();
-      }
-    } else {
-      await setDoc(doc(db, 'siswa', docId), {
-        id: docId,
-        ...dataBody,
-        createdAt: serverTimestamp(),
-      });
-      if (payload.createInvite && payload.inviteEmail?.includes('@')) {
-        await createUserInvite(
-          {
-            email: payload.inviteEmail,
-            nama_lengkap: nama,
-            role: 'SISWA',
-            aktif: true,
-            guru_id: null,
-            siswa_id: docId,
-          },
-          actor
-        );
-      }
-    }
-
-    await writeActivityLog({
-      user: actor,
-      aksi: id ? 'UBAH_SISWA' : 'TAMBAH_SISWA',
-      entitas: 'siswa',
-      entitasId: docId,
-      detail: nama,
+  if (id) {
+    await sbUpdate('siswa', `id=eq.${encodeURIComponent(docId)}`, dataBody);
+    // Sync denormalized guru_tahfidz_id on student's related rows
+    await Promise.all([
+      sbUpdate('target_hafalan', `siswa_id=eq.${encodeURIComponent(docId)}`, {
+        guru_tahfidz_id: dataBody.guru_tahfidz_id,
+        nama_guru_tahfidz: dataBody.nama_guru_tahfidz || '',
+        updated_at: stamp,
+      }).catch(() => {}),
+      sbUpdate('setoran_sekolah', `siswa_id=eq.${encodeURIComponent(docId)}`, {
+        guru_tahfidz_id: dataBody.guru_tahfidz_id,
+      }).catch(() => {}),
+      sbUpdate('laporan_rumah', `siswa_id=eq.${encodeURIComponent(docId)}`, {
+        guru_tahfidz_id: dataBody.guru_tahfidz_id,
+        nama_guru_tahfidz: dataBody.nama_guru_tahfidz || '',
+        updated_at: stamp,
+      }).catch(() => {}),
+    ]);
+  } else {
+    await sbInsert('siswa', {
+      id: docId,
+      ...dataBody,
+      created_at: stamp,
     });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, id ? OperationType.UPDATE : OperationType.CREATE, path);
+    if (payload.createInvite && payload.inviteEmail?.includes('@')) {
+      await createUserInvite(
+        {
+          email: payload.inviteEmail,
+          nama_lengkap: nama,
+          role: 'SISWA',
+          aktif: true,
+          guru_id: null,
+          siswa_id: docId,
+        },
+        actor
+      );
+    }
   }
+
+  await writeActivityLog({
+    user: actor,
+    aksi: id ? 'UBAH_SISWA' : 'TAMBAH_SISWA',
+    entitas: 'siswa',
+    entitasId: docId,
+    detail: nama,
+  });
+  return docId;
 }
 
 export async function deleteSiswa(id: string, actor: AuthUser): Promise<void> {
-  const path = `siswa/${id}`;
-  try {
-    await deleteDoc(doc(db, 'siswa', id));
-    await writeActivityLog({ user: actor, aksi: 'HAPUS_SISWA', entitas: 'siswa', entitasId: id });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('siswa', `id=eq.${encodeURIComponent(id)}`);
+  await writeActivityLog({ user: actor, aksi: 'HAPUS_SISWA', entitas: 'siswa', entitasId: id });
 }
 
 export function matchKelasByName(namaKelasInput: string, kelases: KelasItem[]): KelasItem | null {
@@ -1458,105 +1401,84 @@ export async function importBulkSiswa(
   gurus: GuruItem[],
   actor: AuthUser
 ): Promise<number> {
-  try {
-    let activeKelases = kelases;
-    if (activeKelases.length === 0) {
-      const kSnap = await getDocs(query(collection(db, 'kelas'), limit(50)));
-      activeKelases = kSnap.docs.map((d) => ({
-        id: d.id,
-        nama_kelas: String(d.data().nama_kelas ?? ''),
-        tingkat: Number(d.data().tingkat ?? 1),
-        wali_kelas: String(d.data().wali_kelas ?? ''),
-        tahun_pelajaran: String(d.data().tahun_pelajaran ?? '2026/2027'),
-      }));
-    }
-
-    const defaultGuru = gurus[0] ?? null;
-    let count = 0;
-    const batch = writeBatch(db);
-
-    for (const item of list.slice(0, 400)) {
-      const nama = clip(item.nama, 120);
-      if (nama.length < 2) continue;
-      const kelasMatch = matchKelasByName(item.kelas_nama, activeKelases);
-      const docId = newId('sis');
-
-      batch.set(doc(db, 'siswa', docId), {
-        id: docId,
-        nisn: clip(item.nisn, 30),
-        nis: clip(item.nis, 30),
-        nama,
-        jenis_kelamin: item.jenis_kelamin === 'P' ? 'P' : 'L',
-        kelas_id: kelasMatch?.id ?? null,
-        nama_kelas: kelasMatch?.nama_kelas ?? clip(item.kelas_nama, 30),
-        tingkat: kelasMatch?.tingkat ?? null,
-        guru_tahfidz_id: defaultGuru?.id ?? null,
-        nama_guru_tahfidz: defaultGuru?.nama ?? null,
-        nama_wali: clip(item.nama_wali, 120),
-        no_hp_wali: clip(item.no_hp_wali, 30),
-        aktif: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      count++;
-    }
-    if (count > 0) {
-      await batch.commit();
-      await writeActivityLog({
-        user: actor,
-        aksi: 'IMPORT_SISWA_MASAL',
-        entitas: 'siswa',
-        detail: `Berhasil mengimpor ${count} siswa secara massal`,
-      });
-    }
-    return count;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'siswa');
+  let activeKelases = kelases;
+  if (activeKelases.length === 0) {
+    activeKelases = await fetchKelasList();
   }
+
+  const defaultGuru = gurus[0] ?? null;
+  const stamp = nowIso();
+  const payloadRows: Array<Record<string, unknown>> = [];
+
+  for (const item of list.slice(0, 400)) {
+    const nama = clip(item.nama, 120);
+    if (nama.length < 2) continue;
+    const kelasMatch = matchKelasByName(item.kelas_nama, activeKelases);
+    const docId = newId('sis');
+
+    payloadRows.push({
+      id: docId,
+      nisn: clip(item.nisn, 30),
+      nis: clip(item.nis, 30),
+      nama,
+      jenis_kelamin: item.jenis_kelamin === 'P' ? 'P' : 'L',
+      kelas_id: kelasMatch?.id ?? null,
+      nama_kelas: kelasMatch?.nama_kelas ?? clip(item.kelas_nama, 30),
+      tingkat: kelasMatch?.tingkat ?? null,
+      guru_tahfidz_id: defaultGuru?.id ?? null,
+      nama_guru_tahfidz: defaultGuru?.nama ?? null,
+      nama_wali: clip(item.nama_wali, 120),
+      no_hp_wali: clip(item.no_hp_wali, 30),
+      aktif: true,
+      created_at: stamp,
+      updated_at: stamp,
+    });
+  }
+
+  if (payloadRows.length > 0) {
+    await sbInsert('siswa', payloadRows);
+    await writeActivityLog({
+      user: actor,
+      aksi: 'IMPORT_SISWA_MASAL',
+      entitas: 'siswa',
+      detail: `Berhasil mengimpor ${payloadRows.length} siswa secara massal`,
+    });
+  }
+  return payloadRows.length;
 }
 
 export async function fetchMasterHafalanList(): Promise<MasterHafalanItem[]> {
-  try {
-    const q = query(
-      collection(db, 'master_hafalan'),
-      where('urutan', '>=', 1),
-      where('urutan', '<=', 500),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    const rows: MasterHafalanItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        kategori: d.kategori as HafalanCategory,
-        judul: String(d.judul ?? ''),
-        jumlah_ayat: Number(d.jumlah_ayat ?? 1),
-        tingkat_kelas: String(d.tingkat_kelas ?? '1-6'),
-        keterangan: String(d.keterangan ?? ''),
-        urutan: Number(d.urutan ?? 1),
-        aktif: Boolean(d.aktif),
-      };
-    });
-    rows.sort((a, b) => {
-      const catCmp = a.kategori.localeCompare(b.kategori);
-      if (catCmp !== 0) return catCmp;
-      if (a.kategori === "Hafalan Al-Qur'an") {
-        const rankA = getJuz30SurahRank(a.judul, a.keterangan);
-        const rankB = getJuz30SurahRank(b.judul, b.keterangan);
-        if (rankA !== null && rankB !== null) return rankA - rankB;
-        if (rankA !== null) return -1;
-        if (rankB !== null) return 1;
-      }
-      const aIsJilid0 = /jilid\s*0/i.test(a.judul);
-      const bIsJilid0 = /jilid\s*0/i.test(b.judul);
-      if (aIsJilid0 && !bIsJilid0) return -1;
-      if (!aIsJilid0 && bIsJilid0) return 1;
-      return a.urutan - b.urutan || a.judul.localeCompare(b.judul);
-    });
-    return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'master_hafalan');
-  }
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'master_hafalan',
+    'order=urutan.asc&limit=300'
+  );
+  const rows: MasterHafalanItem[] = rawRows.map((d) => ({
+    id: String(d.id),
+    kategori: d.kategori as HafalanCategory,
+    judul: String(d.judul ?? ''),
+    jumlah_ayat: toNumber(d.jumlah_ayat, 1),
+    tingkat_kelas: String(d.tingkat_kelas ?? '1-6'),
+    keterangan: String(d.keterangan ?? ''),
+    urutan: toNumber(d.urutan, 1),
+    aktif: Boolean(d.aktif),
+  }));
+  rows.sort((a, b) => {
+    const catCmp = a.kategori.localeCompare(b.kategori);
+    if (catCmp !== 0) return catCmp;
+    if (a.kategori === "Hafalan Al-Qur'an") {
+      const rankA = getJuz30SurahRank(a.judul, a.keterangan);
+      const rankB = getJuz30SurahRank(b.judul, b.keterangan);
+      if (rankA !== null && rankB !== null) return rankA - rankB;
+      if (rankA !== null) return -1;
+      if (rankB !== null) return 1;
+    }
+    const aIsJilid0 = /jilid\s*0/i.test(a.judul);
+    const bIsJilid0 = /jilid\s*0/i.test(b.judul);
+    if (aIsJilid0 && !bIsJilid0) return -1;
+    if (!aIsJilid0 && bIsJilid0) return 1;
+    return a.urutan - b.urutan || a.judul.localeCompare(b.judul);
+  });
+  return rows;
 }
 
 export async function saveMasterHafalan(
@@ -1575,137 +1497,99 @@ export async function saveMasterHafalan(
   const judul = clip(payload.judul, 120);
   if (!judul) throw new Error('Judul materi hafalan wajib diisi.');
   const docId = id || newId('mh');
-  const path = `master_hafalan/${docId}`;
-  try {
-    const dataBody = {
-      kategori: payload.kategori,
-      judul,
-      jumlah_ayat: Math.min(Math.max(Math.trunc(Number(payload.jumlah_ayat) || 1), 1), 500),
-      tingkat_kelas: clip(payload.tingkat_kelas || '1-6', 20),
-      keterangan: clip(payload.keterangan, 240),
-      urutan: Math.min(Math.max(Math.trunc(Number(payload.urutan) || 1), 1), 500),
-      aktif: Boolean(payload.aktif),
-      updatedAt: serverTimestamp(),
-    };
-    if (id) {
-      await updateDoc(doc(db, 'master_hafalan', docId), dataBody);
-    } else {
-      await setDoc(doc(db, 'master_hafalan', docId), {
-        ...dataBody,
-        createdAt: serverTimestamp(),
-      });
-    }
-    await writeActivityLog({
-      user: actor,
-      aksi: id ? 'UBAH_MASTER_HAFALAN' : 'TAMBAH_MASTER_HAFALAN',
-      entitas: 'master_hafalan',
-      entitasId: docId,
-      detail: `${payload.kategori}: ${judul}`,
+  const stamp = nowIso();
+  const dataBody = {
+    kategori: payload.kategori,
+    judul,
+    jumlah_ayat: Math.min(Math.max(Math.trunc(Number(payload.jumlah_ayat) || 1), 1), 500),
+    tingkat_kelas: clip(payload.tingkat_kelas || '1-6', 20),
+    keterangan: clip(payload.keterangan, 240),
+    urutan: Math.min(Math.max(Math.trunc(Number(payload.urutan) || 1), 1), 500),
+    aktif: Boolean(payload.aktif),
+    updated_at: stamp,
+  };
+  if (id) {
+    await sbUpdate('master_hafalan', `id=eq.${encodeURIComponent(docId)}`, dataBody);
+  } else {
+    await sbInsert('master_hafalan', {
+      id: docId,
+      ...dataBody,
+      created_at: stamp,
     });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
+  await writeActivityLog({
+    user: actor,
+    aksi: id ? 'UBAH_MASTER_HAFALAN' : 'TAMBAH_MASTER_HAFALAN',
+    entitas: 'master_hafalan',
+    entitasId: docId,
+    detail: `${payload.kategori}: ${judul}`,
+  });
+  return docId;
 }
 
 export async function deleteMasterHafalan(id: string, actor: AuthUser): Promise<void> {
-  const path = `master_hafalan/${id}`;
-  try {
-    await deleteDoc(doc(db, 'master_hafalan', id));
-    await writeActivityLog({
-      user: actor,
-      aksi: 'HAPUS_MASTER_HAFALAN',
-      entitas: 'master_hafalan',
-      entitasId: id,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('master_hafalan', `id=eq.${encodeURIComponent(id)}`);
+  await writeActivityLog({
+    user: actor,
+    aksi: 'HAPUS_MASTER_HAFALAN',
+    entitas: 'master_hafalan',
+    entitasId: id,
+  });
 }
 
 // ==================== TARGET HAFALAN ====================
 
+function mapTargetRow(d: Record<string, unknown>): TargetHafalanItem {
+  return {
+    id: String(d.id),
+    siswa_id: String(d.siswa_id ?? ''),
+    guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
+    master_hafalan_id: String(d.master_hafalan_id ?? ''),
+    ayat_awal: toNumber(d.ayat_awal, 1),
+    ayat_akhir: toNumber(d.ayat_akhir, 1),
+    semester: d.semester === 'Genap' ? 'Genap' : 'Ganjil',
+    tahun_pelajaran: String(d.tahun_pelajaran ?? '2026/2027'),
+    batas_waktu: String(d.batas_waktu ?? ''),
+    catatan: String(d.catatan ?? ''),
+    ditetapkan_oleh: String(d.ditetapkan_oleh ?? ''),
+    status: d.status === 'Tercapai' ? 'Tercapai' : 'Berjalan',
+    nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
+    nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
+    nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
+    kategori: d.kategori as HafalanCategory | undefined,
+    judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
+    jumlah_ayat: toNullableNumber(d.jumlah_ayat) ?? undefined,
+    nama_penetap: d.nama_penetap ? String(d.nama_penetap) : undefined,
+  };
+}
+
 export async function fetchTargetHafalanList(user: AuthUser): Promise<TargetHafalanItem[]> {
-  try {
-    if (user.role === 'GURU') {
-      if (!user.guru_id) return [];
-      const authorizedSiswas = await fetchSiswaList(user);
-      const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
-      if (authorizedIds.size === 0) return [];
-
-      const snap = await getDocs(query(collection(db, 'target_hafalan'), limit(500)));
-      const rows: TargetHafalanItem[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: docSnap.id,
-            siswa_id: String(d.siswa_id ?? ''),
-            guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-            master_hafalan_id: String(d.master_hafalan_id ?? ''),
-            ayat_awal: Number(d.ayat_awal ?? 1),
-            ayat_akhir: Number(d.ayat_akhir ?? 1),
-            semester: (d.semester === 'Genap' ? 'Genap' : 'Ganjil') as 'Ganjil' | 'Genap',
-            tahun_pelajaran: String(d.tahun_pelajaran ?? '2026/2027'),
-            batas_waktu: String(d.batas_waktu ?? ''),
-            catatan: String(d.catatan ?? ''),
-            ditetapkan_oleh: String(d.ditetapkan_oleh ?? ''),
-            status: (d.status === 'Tercapai' ? 'Tercapai' : 'Berjalan') as 'Berjalan' | 'Tercapai',
-            nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-            nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-            nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-            kategori: d.kategori as HafalanCategory | undefined,
-            judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-            jumlah_ayat: typeof d.jumlah_ayat === 'number' ? d.jumlah_ayat : undefined,
-            nama_penetap: d.nama_penetap ? String(d.nama_penetap) : undefined,
-          };
-        })
-        .filter((item) => authorizedIds.has(item.siswa_id));
-      rows.reverse();
-      return rows;
-    }
-
-    let q;
-    if (user.role === 'ADMIN') {
-      q = query(collection(db, 'target_hafalan'), limit(500));
-    } else {
-      if (!user.siswa_id) return [];
-      q = query(
-        collection(db, 'target_hafalan'),
-        where('siswa_id', '==', user.siswa_id),
-        limit(200)
-      );
-    }
-
-    const snap = await getDocs(q);
-    const rows: TargetHafalanItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        siswa_id: String(d.siswa_id ?? ''),
-        guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-        master_hafalan_id: String(d.master_hafalan_id ?? ''),
-        ayat_awal: Number(d.ayat_awal ?? 1),
-        ayat_akhir: Number(d.ayat_akhir ?? 1),
-        semester: d.semester === 'Genap' ? 'Genap' : 'Ganjil',
-        tahun_pelajaran: String(d.tahun_pelajaran ?? '2026/2027'),
-        batas_waktu: String(d.batas_waktu ?? ''),
-        catatan: String(d.catatan ?? ''),
-        ditetapkan_oleh: String(d.ditetapkan_oleh ?? ''),
-        status: d.status === 'Tercapai' ? 'Tercapai' : 'Berjalan',
-        nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-        nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-        nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-        kategori: d.kategori as HafalanCategory | undefined,
-        judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-        jumlah_ayat: typeof d.jumlah_ayat === 'number' ? d.jumlah_ayat : undefined,
-        nama_penetap: d.nama_penetap ? String(d.nama_penetap) : undefined,
-      };
-    });
-    rows.reverse();
-    return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'target_hafalan');
+  if (user.role === 'GURU') {
+    if (!user.guru_id) return [];
+    const authorizedSiswas = await fetchSiswaList(user);
+    const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
+    if (authorizedIds.size === 0) return [];
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'target_hafalan',
+      'order=created_at.desc&limit=1000'
+    );
+    return rawRows.map(mapTargetRow).filter((item) => authorizedIds.has(item.siswa_id));
   }
+
+  if (user.role === 'SISWA') {
+    if (!user.siswa_id) return [];
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'target_hafalan',
+      `siswa_id=eq.${encodeURIComponent(user.siswa_id)}&order=created_at.desc&limit=300`
+    );
+    return rawRows.map(mapTargetRow);
+  }
+
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'target_hafalan',
+    'order=created_at.desc&limit=1000'
+  );
+  return rawRows.map(mapTargetRow);
 }
 
 export async function createTargetHafalan(
@@ -1722,49 +1606,46 @@ export async function createTargetHafalan(
   actor: AuthUser
 ): Promise<string> {
   const docId = newId('tgt');
-  const path = `target_hafalan/${docId}`;
   const aAwal = Math.max(1, Math.trunc(payload.ayat_awal) || 1);
   const aAkhir = Math.max(aAwal, Math.trunc(payload.ayat_akhir) || aAwal);
+  const stamp = nowIso();
 
-  try {
-    await setDoc(doc(db, 'target_hafalan', docId), {
-      siswa_id: payload.siswa.id,
-      guru_tahfidz_id: payload.siswa.guru_tahfidz_id || null,
-      master_hafalan_id: payload.master.id,
-      ayat_awal: aAwal,
-      ayat_akhir: aAkhir,
-      semester: payload.semester,
-      tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
-      batas_waktu: clip(payload.batas_waktu, 20),
-      catatan: clip(payload.catatan, 300),
-      ditetapkan_oleh: actor.uid,
-      nama_penetap: clip(actor.nama_lengkap, 120),
-      status: 'Berjalan',
-      nama_siswa: clip(payload.siswa.nama, 120),
-      nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
-      nama_guru_tahfidz: clip(payload.siswa.nama_guru_tahfidz || '', 120),
-      kategori: payload.master.kategori,
-      judul_hafalan: clip(payload.master.judul, 120),
-      jumlah_ayat: payload.master.jumlah_ayat,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'TAMBAH_TARGET_HAFALAN',
-      entitas: 'target_hafalan',
-      entitasId: docId,
-      detail: `${payload.siswa.nama} - ${payload.master.judul} (${formatRentangHafalan(
-        aAwal,
-        aAkhir,
-        payload.master.kategori,
-        payload.master.judul
-      )})`,
-    });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  await sbInsert('target_hafalan', {
+    id: docId,
+    siswa_id: payload.siswa.id,
+    guru_tahfidz_id: payload.siswa.guru_tahfidz_id || null,
+    master_hafalan_id: payload.master.id,
+    ayat_awal: aAwal,
+    ayat_akhir: aAkhir,
+    semester: payload.semester,
+    tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
+    batas_waktu: clip(payload.batas_waktu, 20),
+    catatan: clip(payload.catatan, 300),
+    ditetapkan_oleh: actor.uid,
+    nama_penetap: clip(actor.nama_lengkap, 120),
+    status: 'Berjalan',
+    nama_siswa: clip(payload.siswa.nama, 120),
+    nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
+    nama_guru_tahfidz: clip(payload.siswa.nama_guru_tahfidz || '', 120),
+    kategori: payload.master.kategori,
+    judul_hafalan: clip(payload.master.judul, 120),
+    jumlah_ayat: payload.master.jumlah_ayat,
+    created_at: stamp,
+    updated_at: stamp,
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'TAMBAH_TARGET_HAFALAN',
+    entitas: 'target_hafalan',
+    entitasId: docId,
+    detail: `${payload.siswa.nama} - ${payload.master.judul} (${formatRentangHafalan(
+      aAwal,
+      aAkhir,
+      payload.master.kategori,
+      payload.master.judul
+    )})`,
+  });
+  return docId;
 }
 
 export async function createTargetHafalanPerKelas(
@@ -1791,162 +1672,121 @@ export async function createTargetHafalanPerKelas(
   const catatan = clip(payload.catatan, 300);
   const namaPenetap = clip(actor.nama_lengkap, 120);
   const judulHafalan = clip(payload.master.judul, 120);
+  const stamp = nowIso();
 
-  try {
-    const chunkSize = 400;
-    for (let i = 0; i < payload.siswas.length; i += chunkSize) {
-      const chunk = payload.siswas.slice(i, i + chunkSize);
-      const batch = writeBatch(db);
-      chunk.forEach((siswa) => {
-        const docId = newId('tgt');
-        batch.set(doc(db, 'target_hafalan', docId), {
-          siswa_id: siswa.id,
-          guru_tahfidz_id: siswa.guru_tahfidz_id || null,
-          master_hafalan_id: payload.master.id,
-          ayat_awal: aAwal,
-          ayat_akhir: aAkhir,
-          semester: payload.semester,
-          tahun_pelajaran: tp,
-          batas_waktu: batas,
-          catatan,
-          ditetapkan_oleh: actor.uid,
-          nama_penetap: namaPenetap,
-          status: 'Berjalan',
-          nama_siswa: clip(siswa.nama, 120),
-          nama_kelas: clip(siswa.nama_kelas || payload.kelas.nama_kelas || '', 30),
-          nama_guru_tahfidz: clip(siswa.nama_guru_tahfidz || '', 120),
-          kategori: payload.master.kategori,
-          judul_hafalan: judulHafalan,
-          jumlah_ayat: payload.master.jumlah_ayat,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
-      await batch.commit();
-    }
+  const rows = payload.siswas.map((siswa) => ({
+    id: newId('tgt'),
+    siswa_id: siswa.id,
+    guru_tahfidz_id: siswa.guru_tahfidz_id || null,
+    master_hafalan_id: payload.master.id,
+    ayat_awal: aAwal,
+    ayat_akhir: aAkhir,
+    semester: payload.semester,
+    tahun_pelajaran: tp,
+    batas_waktu: batas,
+    catatan,
+    ditetapkan_oleh: actor.uid,
+    nama_penetap: namaPenetap,
+    status: 'Berjalan',
+    nama_siswa: clip(siswa.nama, 120),
+    nama_kelas: clip(siswa.nama_kelas || payload.kelas.nama_kelas || '', 30),
+    nama_guru_tahfidz: clip(siswa.nama_guru_tahfidz || '', 120),
+    kategori: payload.master.kategori,
+    judul_hafalan: judulHafalan,
+    jumlah_ayat: payload.master.jumlah_ayat,
+    created_at: stamp,
+    updated_at: stamp,
+  }));
 
-    await writeActivityLog({
-      user: actor,
-      aksi: 'TAMBAH_TARGET_KELAS',
-      entitas: 'target_hafalan',
-      entitasId: payload.kelas.id,
-      detail: `Kelas ${payload.kelas.nama_kelas} (${payload.siswas.length} siswa) - ${payload.master.judul} (${formatRentangHafalan(
-        aAwal,
-        aAkhir,
-        payload.master.kategori,
-        payload.master.judul
-      )})`,
-    });
+  await sbInsert('target_hafalan', rows);
+  await writeActivityLog({
+    user: actor,
+    aksi: 'TAMBAH_TARGET_KELAS',
+    entitas: 'target_hafalan',
+    entitasId: payload.kelas.id,
+    detail: `Kelas ${payload.kelas.nama_kelas} (${payload.siswas.length} siswa) - ${payload.master.judul} (${formatRentangHafalan(
+      aAwal,
+      aAkhir,
+      payload.master.kategori,
+      payload.master.judul
+    )})`,
+  });
 
-    return payload.siswas.length;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'target_hafalan');
-  }
+  return payload.siswas.length;
 }
 
 export async function updateTargetHafalanStatus(
   target: TargetHafalanItem,
   nextStatus: 'Berjalan' | 'Tercapai'
 ): Promise<void> {
-  const path = `target_hafalan/${target.id}`;
-  try {
-    await updateDoc(doc(db, 'target_hafalan', target.id), {
-      status: nextStatus,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await sbUpdate('target_hafalan', `id=eq.${encodeURIComponent(target.id)}`, {
+    status: nextStatus,
+    updated_at: nowIso(),
+  });
 }
 
 export async function deleteTargetHafalan(id: string): Promise<void> {
-  const path = `target_hafalan/${id}`;
-  try {
-    await deleteDoc(doc(db, 'target_hafalan', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('target_hafalan', `id=eq.${encodeURIComponent(id)}`);
 }
 
 // ==================== SETORAN SEKOLAH ====================
 
+function mapSetoranRow(d: Record<string, unknown>): SetoranSekolahItem {
+  return {
+    id: String(d.id),
+    siswa_id: String(d.siswa_id ?? ''),
+    guru_id: String(d.guru_id ?? ''),
+    guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
+    master_hafalan_id: String(d.master_hafalan_id ?? ''),
+    tanggal: String(d.tanggal ?? ''),
+    ayat_awal: toNumber(d.ayat_awal, 1),
+    ayat_akhir: toNumber(d.ayat_akhir, 1),
+    nilai: toNumber(d.nilai, 0),
+    predikat: String(d.predikat ?? ''),
+    catatan: String(d.catatan ?? ''),
+    nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
+    nis: d.nis ? String(d.nis) : undefined,
+    nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
+    nama_guru: d.nama_guru ? String(d.nama_guru) : undefined,
+    kategori: d.kategori as HafalanCategory | undefined,
+    judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
+  };
+}
+
 export async function fetchSetoranSekolahList(user: AuthUser): Promise<SetoranSekolahItem[]> {
-  try {
-    if (user.role === 'GURU') {
-      if (!user.guru_id) return [];
-      const authorizedSiswas = await fetchSiswaList(user);
-      const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
-      if (authorizedIds.size === 0) return [];
+  if (user.role === 'GURU') {
+    if (!user.guru_id) return [];
+    const authorizedSiswas = await fetchSiswaList(user);
+    const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
+    if (authorizedIds.size === 0) return [];
 
-      const snap = await getDocs(query(collection(db, 'setoran_sekolah'), limit(500)));
-      const rows: SetoranSekolahItem[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: docSnap.id,
-            siswa_id: String(d.siswa_id ?? ''),
-            guru_id: String(d.guru_id ?? ''),
-            guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-            master_hafalan_id: String(d.master_hafalan_id ?? ''),
-            tanggal: String(d.tanggal ?? ''),
-            ayat_awal: Number(d.ayat_awal ?? 1),
-            ayat_akhir: Number(d.ayat_akhir ?? 1),
-            nilai: Number(d.nilai ?? 0),
-            predikat: String(d.predikat ?? ''),
-            catatan: String(d.catatan ?? ''),
-            nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-            nis: d.nis ? String(d.nis) : undefined,
-            nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-            nama_guru: d.nama_guru ? String(d.nama_guru) : undefined,
-            kategori: d.kategori as HafalanCategory | undefined,
-            judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-          };
-        })
-        .filter((item) => authorizedIds.has(item.siswa_id));
-      rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
-      return rows;
-    }
-
-    let q;
-    if (user.role === 'ADMIN') {
-      q = query(collection(db, 'setoran_sekolah'), limit(500));
-    } else {
-      if (!user.siswa_id) return [];
-      q = query(
-        collection(db, 'setoran_sekolah'),
-        where('siswa_id', '==', user.siswa_id),
-        limit(200)
-      );
-    }
-
-    const snap = await getDocs(q);
-    const rows: SetoranSekolahItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        siswa_id: String(d.siswa_id ?? ''),
-        guru_id: String(d.guru_id ?? ''),
-        guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-        master_hafalan_id: String(d.master_hafalan_id ?? ''),
-        tanggal: String(d.tanggal ?? ''),
-        ayat_awal: Number(d.ayat_awal ?? 1),
-        ayat_akhir: Number(d.ayat_akhir ?? 1),
-        nilai: Number(d.nilai ?? 0),
-        predikat: String(d.predikat ?? ''),
-        catatan: String(d.catatan ?? ''),
-        nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-        nis: d.nis ? String(d.nis) : undefined,
-        nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-        nama_guru: d.nama_guru ? String(d.nama_guru) : undefined,
-        kategori: d.kategori as HafalanCategory | undefined,
-        judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-      };
-    });
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'setoran_sekolah',
+      'order=tanggal.desc&limit=1000'
+    );
+    const rows = rawRows.map(mapSetoranRow).filter((item) => authorizedIds.has(item.siswa_id));
     rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
     return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'setoran_sekolah');
   }
+
+  if (user.role === 'SISWA') {
+    if (!user.siswa_id) return [];
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'setoran_sekolah',
+      `siswa_id=eq.${encodeURIComponent(user.siswa_id)}&order=tanggal.desc&limit=300`
+    );
+    const rows = rawRows.map(mapSetoranRow);
+    rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+    return rows;
+  }
+
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'setoran_sekolah',
+    'order=tanggal.desc&limit=1000'
+  );
+  const rows = rawRows.map(mapSetoranRow);
+  rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  return rows;
 }
 
 export async function createSetoranSekolah(
@@ -1964,172 +1804,143 @@ export async function createSetoranSekolah(
   actor: AuthUser
 ): Promise<{ id: string; predikat: string }> {
   const docId = newId('set');
-  const path = `setoran_sekolah/${docId}`;
   const aAwal = Math.max(1, Math.trunc(payload.ayat_awal) || 1);
   const aAkhir = Math.max(aAwal, Math.trunc(payload.ayat_akhir) || aAwal);
   const nilaiNum = Math.min(Math.max(Number(payload.nilai), 0), 100);
   const predikat = computePredikat(nilaiNum);
 
-  try {
-    await setDoc(doc(db, 'setoran_sekolah', docId), {
-      siswa_id: payload.siswa.id,
-      guru_id: payload.guruId,
-      guru_tahfidz_id: payload.siswa.guru_tahfidz_id || payload.guruId,
-      master_hafalan_id: payload.master.id,
-      tanggal: clip(payload.tanggal, 20),
-      ayat_awal: aAwal,
-      ayat_akhir: aAkhir,
-      nilai: nilaiNum,
-      predikat,
-      catatan: clip(payload.catatan, 500),
-      nama_siswa: clip(payload.siswa.nama, 120),
-      nis: clip(payload.siswa.nis, 30),
-      nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
-      nama_guru: clip(payload.guruNama, 120),
-      kategori: payload.master.kategori,
-      judul_hafalan: clip(payload.master.judul, 120),
-      createdAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'INPUT_SETORAN_SEKOLAH',
-      entitas: 'setoran_sekolah',
-      entitasId: docId,
-      detail: `${payload.siswa.nama}, ${payload.master.judul}, Nilai ${nilaiNum} (${predikat})`,
-    });
-    return { id: docId, predikat };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  await sbInsert('setoran_sekolah', {
+    id: docId,
+    siswa_id: payload.siswa.id,
+    guru_id: payload.guruId,
+    guru_tahfidz_id: payload.siswa.guru_tahfidz_id || payload.guruId,
+    master_hafalan_id: payload.master.id,
+    tanggal: clip(payload.tanggal, 20),
+    ayat_awal: aAwal,
+    ayat_akhir: aAkhir,
+    nilai: nilaiNum,
+    predikat,
+    catatan: clip(payload.catatan, 500),
+    nama_siswa: clip(payload.siswa.nama, 120),
+    nis: clip(payload.siswa.nis, 30),
+    nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
+    nama_guru: clip(payload.guruNama, 120),
+    kategori: payload.master.kategori,
+    judul_hafalan: clip(payload.master.judul, 120),
+    created_at: nowIso(),
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'INPUT_SETORAN_SEKOLAH',
+    entitas: 'setoran_sekolah',
+    entitasId: docId,
+    detail: `${payload.siswa.nama}, ${payload.master.judul}, Nilai ${nilaiNum} (${predikat})`,
+  });
+  return { id: docId, predikat };
 }
 
 export async function deleteSetoranSekolah(id: string, actor: AuthUser): Promise<void> {
-  const path = `setoran_sekolah/${id}`;
-  try {
-    await deleteDoc(doc(db, 'setoran_sekolah', id));
-    await writeActivityLog({
-      user: actor,
-      aksi: 'HAPUS_SETORAN_SEKOLAH',
-      entitas: 'setoran_sekolah',
-      entitasId: id,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('setoran_sekolah', `id=eq.${encodeURIComponent(id)}`);
+  await writeActivityLog({
+    user: actor,
+    aksi: 'HAPUS_SETORAN_SEKOLAH',
+    entitas: 'setoran_sekolah',
+    entitasId: id,
+  });
 }
 
 // ==================== HAFALAN RUMAH & EVALUASI ====================
 
+function mapLaporanRow(d: Record<string, unknown>): LaporanRumahItem {
+  return {
+    id: String(d.id),
+    siswa_id: String(d.siswa_id ?? ''),
+    guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
+    master_hafalan_id: String(d.master_hafalan_id ?? ''),
+    jenis_kegiatan: d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru',
+    tanggal: String(d.tanggal ?? ''),
+    ayat_awal: toNumber(d.ayat_awal, 1),
+    ayat_akhir: toNumber(d.ayat_akhir, 1),
+    durasi_menit: toNumber(d.durasi_menit, 15),
+    catatan_siswa: String(d.catatan_siswa ?? ''),
+    status_aktivitas: (d.status_aktivitas as StatusAktivitas) || 'Sudah dilaporkan',
+    status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
+    nilai_evaluasi: toNullableNumber(d.nilai_evaluasi),
+    catatan_guru: String(d.catatan_guru ?? ''),
+    dievaluasi_oleh: (d.dievaluasi_oleh as string | null) ?? null,
+    dievaluasi_at: (d.dievaluasi_at as string | null) ?? null,
+    nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
+    nis: d.nis ? String(d.nis) : undefined,
+    nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
+    nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
+    kategori: d.kategori as HafalanCategory | undefined,
+    judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
+    nama_evaluator: d.nama_evaluator ? String(d.nama_evaluator) : undefined,
+    audio_id: (d.audio_id as string | null) ?? null,
+    audio_url: (d.audio_url as string | null) ?? null,
+    audio_mime: (d.audio_mime as string | null) ?? null,
+    audio_size: toNullableNumber(d.audio_size),
+    audio_durasi: toNullableNumber(d.audio_durasi),
+  };
+}
+
 export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRumahItem[]> {
-  try {
-    if (user.role === 'GURU') {
-      if (!user.guru_id) return [];
-      const authorizedSiswas = await fetchSiswaList(user);
-      const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
-      const authorizedKelasNames = new Set(
-        authorizedSiswas.map((s) => (s.nama_kelas || '').trim().toLowerCase()).filter(Boolean)
-      );
-      if (authorizedIds.size === 0 && authorizedKelasNames.size === 0) return [];
+  if (user.role === 'GURU') {
+    if (!user.guru_id) return [];
+    const authorizedSiswas = await fetchSiswaList(user);
+    const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
+    const authorizedKelasNames = new Set(
+      authorizedSiswas.map((s) => (s.nama_kelas || '').trim().toLowerCase()).filter(Boolean)
+    );
+    if (authorizedIds.size === 0 && authorizedKelasNames.size === 0) return [];
 
-      const snap = await getDocs(query(collection(db, 'laporan_rumah'), limit(500)));
-      const rows: LaporanRumahItem[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: docSnap.id,
-            siswa_id: String(d.siswa_id ?? ''),
-            guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-            master_hafalan_id: String(d.master_hafalan_id ?? ''),
-            jenis_kegiatan: (d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru') as 'Hafalan Baru' | 'Murojaah',
-            tanggal: String(d.tanggal ?? ''),
-            ayat_awal: Number(d.ayat_awal ?? 1),
-            ayat_akhir: Number(d.ayat_akhir ?? 1),
-            durasi_menit: Number(d.durasi_menit ?? 15),
-            catatan_siswa: String(d.catatan_siswa ?? ''),
-            status_aktivitas: (d.status_aktivitas as StatusAktivitas) || 'Sudah dilaporkan',
-            status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
-            nilai_evaluasi: typeof d.nilai_evaluasi === 'number' ? d.nilai_evaluasi : null,
-            catatan_guru: String(d.catatan_guru ?? ''),
-            dievaluasi_oleh: (d.dievaluasi_oleh as string | null) ?? null,
-            dievaluasi_at: (d.dievaluasi_at as string | null) ?? null,
-            nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-            nis: d.nis ? String(d.nis) : undefined,
-            nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-            nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-            kategori: d.kategori as HafalanCategory | undefined,
-            judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-            nama_evaluator: d.nama_evaluator ? String(d.nama_evaluator) : undefined,
-            audio_id: (d.audio_id as string | null) ?? null,
-            audio_mime: (d.audio_mime as string | null) ?? null,
-            audio_size: typeof d.audio_size === 'number' ? d.audio_size : null,
-            audio_durasi: typeof d.audio_durasi === 'number' ? d.audio_durasi : null,
-          };
-        })
-        .filter((item) => {
-          if (authorizedIds.has(item.siswa_id)) return true;
-          if (
-            item.siswa_id.startsWith('siswa_qr_') &&
-            item.nama_kelas &&
-            authorizedKelasNames.has(item.nama_kelas.trim().toLowerCase())
-          ) {
-            return true;
-          }
-          return false;
-        });
-      rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
-      return rows;
-    }
-
-    let q;
-    if (user.role === 'ADMIN') {
-      q = query(collection(db, 'laporan_rumah'), limit(500));
-    } else {
-      if (!user.siswa_id) return [];
-      q = query(
-        collection(db, 'laporan_rumah'),
-        where('siswa_id', '==', user.siswa_id),
-        limit(200)
-      );
-    }
-
-    const snap = await getDocs(q);
-    const rows: LaporanRumahItem[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        siswa_id: String(d.siswa_id ?? ''),
-        guru_tahfidz_id: (d.guru_tahfidz_id as string | null) ?? null,
-        master_hafalan_id: String(d.master_hafalan_id ?? ''),
-        jenis_kegiatan: d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru',
-        tanggal: String(d.tanggal ?? ''),
-        ayat_awal: Number(d.ayat_awal ?? 1),
-        ayat_akhir: Number(d.ayat_akhir ?? 1),
-        durasi_menit: Number(d.durasi_menit ?? 15),
-        catatan_siswa: String(d.catatan_siswa ?? ''),
-        status_aktivitas: (d.status_aktivitas as StatusAktivitas) || 'Sudah dilaporkan',
-        status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
-        nilai_evaluasi: typeof d.nilai_evaluasi === 'number' ? d.nilai_evaluasi : null,
-        catatan_guru: String(d.catatan_guru ?? ''),
-        dievaluasi_oleh: (d.dievaluasi_oleh as string | null) ?? null,
-        dievaluasi_at: (d.dievaluasi_at as string | null) ?? null,
-        nama_siswa: d.nama_siswa ? String(d.nama_siswa) : undefined,
-        nis: d.nis ? String(d.nis) : undefined,
-        nama_kelas: d.nama_kelas ? String(d.nama_kelas) : undefined,
-        nama_guru_tahfidz: (d.nama_guru_tahfidz as string | null) ?? null,
-        kategori: d.kategori as HafalanCategory | undefined,
-        judul_hafalan: d.judul_hafalan ? String(d.judul_hafalan) : undefined,
-        nama_evaluator: d.nama_evaluator ? String(d.nama_evaluator) : undefined,
-        audio_id: (d.audio_id as string | null) ?? null,
-        audio_mime: (d.audio_mime as string | null) ?? null,
-        audio_size: typeof d.audio_size === 'number' ? d.audio_size : null,
-        audio_durasi: typeof d.audio_durasi === 'number' ? d.audio_durasi : null,
-      };
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'laporan_rumah',
+      'order=created_at.desc&limit=1000'
+    );
+    const rows = rawRows.map(mapLaporanRow).filter((item) => {
+      if (authorizedIds.has(item.siswa_id)) return true;
+      if (
+        item.siswa_id.startsWith('siswa_qr_') &&
+        item.nama_kelas &&
+        authorizedKelasNames.has(item.nama_kelas.trim().toLowerCase())
+      ) {
+        return true;
+      }
+      return false;
     });
     rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
     return rows;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'laporan_rumah');
   }
+
+  if (user.role === 'SISWA') {
+    if (!user.siswa_id) return [];
+    const rawRows = await sbSelect<Record<string, unknown>>(
+      'laporan_rumah',
+      `siswa_id=eq.${encodeURIComponent(user.siswa_id)}&order=created_at.desc&limit=300`
+    );
+    const rows = rawRows.map(mapLaporanRow);
+    rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+    return rows;
+  }
+
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'laporan_rumah',
+    'order=created_at.desc&limit=1000'
+  );
+  const rows = rawRows.map(mapLaporanRow);
+  rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  return rows;
+}
+
+export async function fetchSiswaByKelasForPortal(kelasId: string): Promise<SiswaItem[]> {
+  const rawRows = await sbSelect<Record<string, unknown>>(
+    'siswa',
+    `kelas_id=eq.${encodeURIComponent(kelasId)}&order=nama.asc&limit=150`
+  );
+  const rows = rawRows.map(mapSiswaRow).filter((s) => s.aktif !== false);
+  rows.sort((a, b) => a.nama.localeCompare(b.nama));
+  return rows;
 }
 
 export async function createLaporanRumah(
@@ -2147,88 +1958,85 @@ export async function createLaporanRumah(
   actor: AuthUser
 ): Promise<string> {
   const docId = newId('lap');
-  const path = `laporan_rumah/${docId}`;
   const aAwal = Math.max(1, Math.trunc(payload.ayat_awal) || 1);
   const aAkhir = Math.max(aAwal, Math.trunc(payload.ayat_akhir) || aAwal);
   const durasi = Math.min(Math.max(Math.trunc(payload.durasi_menit) || 10, 1), 600);
+  const stamp = nowIso();
 
-  try {
-    await setDoc(doc(db, 'laporan_rumah', docId), {
-      siswa_id: payload.siswa.id,
-      guru_tahfidz_id: payload.siswa.guru_tahfidz_id || null,
-      master_hafalan_id: payload.master.id,
-      jenis_kegiatan: payload.jenis_kegiatan,
-      tanggal: clip(payload.tanggal, 20),
-      ayat_awal: aAwal,
-      ayat_akhir: aAkhir,
-      durasi_menit: durasi,
-      catatan_siswa: clip(payload.catatan_siswa, 500),
-      status_aktivitas: payload.status_aktivitas,
-      status_evaluasi: 'Belum dievaluasi',
-      nilai_evaluasi: null,
-      catatan_guru: '',
-      dievaluasi_oleh: null,
-      dievaluasi_at: null,
-      nama_evaluator: '',
-      nama_siswa: clip(payload.siswa.nama, 120),
-      nis: clip(payload.siswa.nis, 30),
-      nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
-      nama_guru_tahfidz: clip(payload.siswa.nama_guru_tahfidz || '', 120),
-      kategori: payload.master.kategori,
-      judul_hafalan: clip(payload.master.judul, 120),
-      audio_id: null,
-      audio_mime: null,
-      audio_size: null,
-      audio_durasi: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'LAPOR_HAFALAN_RUMAH',
-      entitas: 'laporan_rumah',
-      entitasId: docId,
-      detail: `${payload.jenis_kegiatan} ${payload.master.judul} (${payload.status_aktivitas})`,
-    });
-    return docId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  await sbInsert('laporan_rumah', {
+    id: docId,
+    siswa_id: payload.siswa.id,
+    guru_tahfidz_id: payload.siswa.guru_tahfidz_id || null,
+    master_hafalan_id: payload.master.id,
+    jenis_kegiatan: payload.jenis_kegiatan,
+    tanggal: clip(payload.tanggal, 20),
+    ayat_awal: aAwal,
+    ayat_akhir: aAkhir,
+    durasi_menit: durasi,
+    catatan_siswa: clip(payload.catatan_siswa, 500),
+    status_aktivitas: payload.status_aktivitas,
+    status_evaluasi: 'Belum dievaluasi',
+    nilai_evaluasi: null,
+    catatan_guru: '',
+    dievaluasi_oleh: null,
+    dievaluasi_at: null,
+    nama_evaluator: '',
+    nama_siswa: clip(payload.siswa.nama, 120),
+    nis: clip(payload.siswa.nis, 30),
+    nama_kelas: clip(payload.siswa.nama_kelas || '', 30),
+    nama_guru_tahfidz: clip(payload.siswa.nama_guru_tahfidz || '', 120),
+    kategori: payload.master.kategori,
+    judul_hafalan: clip(payload.master.judul, 120),
+    audio_id: null,
+    audio_url: null,
+    audio_mime: null,
+    audio_size: null,
+    audio_durasi: null,
+    created_at: stamp,
+    updated_at: stamp,
+  });
+
+  void writeActivityLog({
+    user: actor,
+    aksi: 'LAPOR_HAFALAN_RUMAH',
+    entitas: 'laporan_rumah',
+    entitasId: docId,
+    detail: `${payload.jenis_kegiatan} ${payload.master.judul} (${payload.status_aktivitas})`,
+  });
+  return docId;
 }
 
 export async function attachAudioToLaporanRumah(
   laporanId: string,
-  audioMeta: { audio_id: string; mime_type: string; file_size: number; durasi_detik: number }
+  audioMeta: {
+    audio_id: string;
+    audio_url?: string;
+    mime_type: string;
+    file_size: number;
+    durasi_detik: number;
+  }
 ): Promise<void> {
-  const path = `laporan_rumah/${laporanId}`;
   const safeSize = Math.max(0, Math.trunc(Number(audioMeta.file_size) || 0));
   const safeDurasi = Math.max(0, Math.round(Number(audioMeta.durasi_detik) || 0));
-  try {
-    await updateDoc(doc(db, 'laporan_rumah', laporanId), {
-      audio_id: clip(audioMeta.audio_id, 160),
-      audio_mime: clip(audioMeta.mime_type || 'audio/webm', 60),
-      audio_size: safeSize,
-      audio_durasi: safeDurasi,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await sbUpdate('laporan_rumah', `id=eq.${encodeURIComponent(laporanId)}`, {
+    audio_id: clip(audioMeta.audio_id, 160),
+    audio_url: audioMeta.audio_url ? clip(audioMeta.audio_url, 500) : null,
+    audio_mime: clip(audioMeta.mime_type || 'audio/webm', 60),
+    audio_size: safeSize,
+    audio_durasi: safeDurasi,
+    updated_at: nowIso(),
+  });
 }
 
 export async function clearAudioFromLaporanRumah(laporanId: string): Promise<void> {
-  const path = `laporan_rumah/${laporanId}`;
-  try {
-    await updateDoc(doc(db, 'laporan_rumah', laporanId), {
-      audio_id: null,
-      audio_mime: null,
-      audio_size: null,
-      audio_durasi: null,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  await sbUpdate('laporan_rumah', `id=eq.${encodeURIComponent(laporanId)}`, {
+    audio_id: null,
+    audio_url: null,
+    audio_mime: null,
+    audio_size: null,
+    audio_durasi: null,
+    updated_at: nowIso(),
+  });
 }
 
 export function subscribeMurojaahNotifications(
@@ -2239,13 +2047,76 @@ export function subscribeMurojaahNotifications(
     return () => {};
   }
 
-  let unsubSnapshot: (() => void) | null = null;
   let cancelled = false;
+  let timerId: number | null = null;
+  let authorizedIds: Set<string> | null = null;
+  let authorizedKelasNames: Set<string> | null = null;
+  let isFirst = true;
+  const knownIds = new Set<string>();
+
+  const poll = async () => {
+    if (cancelled || document.hidden) return;
+    try {
+      const rows = await sbSelect<Record<string, unknown>>(
+        'laporan_rumah',
+        'select=id,siswa_id,nama_siswa,nama_kelas,judul_hafalan,jenis_kegiatan,tanggal,audio_id,status_evaluasi,created_at&order=created_at.desc&limit=40'
+      );
+      if (cancelled) return;
+
+      const allItems: MurojaahNotificationItem[] = [];
+      for (const d of rows) {
+        const siswaId = String(d.siswa_id ?? '');
+        const namaKelas = String(d.nama_kelas ?? '');
+
+        if (user.role === 'GURU' && authorizedIds && authorizedKelasNames) {
+          const matchDirect = authorizedIds.has(siswaId);
+          const matchQrClass =
+            siswaId.startsWith('siswa_qr_') &&
+            namaKelas &&
+            authorizedKelasNames.has(namaKelas.trim().toLowerCase());
+          if (!matchDirect && !matchQrClass) continue;
+        }
+
+        const createdMs =
+          Date.parse(String(d.created_at ?? '')) ||
+          Date.parse(String(d.tanggal ?? '')) ||
+          Date.now();
+
+        allItems.push({
+          id: String(d.id),
+          nama_siswa: String(d.nama_siswa || 'Siswa'),
+          nama_kelas: namaKelas || '-',
+          judul_hafalan: String(d.judul_hafalan || 'Hafalan'),
+          jenis_kegiatan: d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru',
+          tanggal: String(d.tanggal ?? ''),
+          has_audio: Boolean(d.audio_id),
+          status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
+          created_at_ms: createdMs,
+        });
+      }
+
+      const newArrivals: MurojaahNotificationItem[] = [];
+      if (isFirst) {
+        allItems.forEach((item) => knownIds.add(item.id));
+        isFirst = false;
+      } else {
+        for (const item of allItems) {
+          if (!knownIds.has(item.id)) {
+            knownIds.add(item.id);
+            if (item.status_evaluasi === 'Belum dievaluasi') {
+              newArrivals.push(item);
+            }
+          }
+        }
+      }
+
+      onUpdate(allItems, newArrivals);
+    } catch (err) {
+      console.warn('Polling notifikasi murojaah tertunda:', err);
+    }
+  };
 
   const start = async () => {
-    let authorizedIds: Set<string> | null = null;
-    let authorizedKelasNames: Set<string> | null = null;
-
     if (user.role === 'GURU') {
       try {
         const authorizedSiswas = await fetchSiswaList(user);
@@ -2258,87 +2129,28 @@ export function subscribeMurojaahNotifications(
         authorizedKelasNames = new Set();
       }
     }
-
     if (cancelled) return;
 
-    let isFirst = true;
-    const knownIds = new Set<string>();
-    const q = query(
-      collection(db, 'laporan_rumah'),
-      orderBy('createdAt', 'desc'),
-      limit(40)
-    );
-
-    unsubSnapshot = onSnapshot(
-      q,
-      (snap) => {
-        const mapDoc = (docSnap: typeof snap.docs[number]): MurojaahNotificationItem | null => {
-          const d = docSnap.data();
-          const siswaId = String(d.siswa_id ?? '');
-          const namaKelas = String(d.nama_kelas ?? '');
-
-          if (user.role === 'GURU' && authorizedIds && authorizedKelasNames) {
-            const matchDirect = authorizedIds.has(siswaId);
-            const matchQrClass =
-              siswaId.startsWith('siswa_qr_') &&
-              namaKelas &&
-              authorizedKelasNames.has(namaKelas.trim().toLowerCase());
-            if (!matchDirect && !matchQrClass) {
-              return null;
-            }
-          }
-
-          const createdMs =
-            d.createdAt instanceof Timestamp
-              ? d.createdAt.toMillis()
-              : Date.parse(String(d.tanggal ?? '')) || Date.now();
-
-          return {
-            id: docSnap.id,
-            nama_siswa: String(d.nama_siswa || 'Siswa'),
-            nama_kelas: namaKelas || '-',
-            judul_hafalan: String(d.judul_hafalan || 'Hafalan'),
-            jenis_kegiatan: d.jenis_kegiatan === 'Murojaah' ? 'Murojaah' : 'Hafalan Baru',
-            tanggal: String(d.tanggal ?? ''),
-            has_audio: Boolean(d.audio_id),
-            status_evaluasi: (d.status_evaluasi as StatusEvaluasi) || 'Belum dievaluasi',
-            created_at_ms: createdMs,
-          };
-        };
-
-        const allItems = snap.docs
-          .map(mapDoc)
-          .filter((x): x is MurojaahNotificationItem => x !== null);
-
-        const newArrivals: MurojaahNotificationItem[] = [];
-        if (isFirst) {
-          allItems.forEach((item) => knownIds.add(item.id));
-          isFirst = false;
-        } else {
-          snap.docChanges().forEach((chg) => {
-            if (chg.type === 'added' && !knownIds.has(chg.doc.id)) {
-              knownIds.add(chg.doc.id);
-              const mapped = allItems.find((x) => x.id === chg.doc.id);
-              if (mapped && mapped.status_evaluasi === 'Belum dievaluasi') {
-                newArrivals.push(mapped);
-              }
-            }
-          });
-        }
-
-        onUpdate(allItems, newArrivals);
-      },
-      (err) => {
-        console.warn('Listener notifikasi murojaah berhenti:', err);
-      }
-    );
+    await poll();
+    if (cancelled) return;
+    timerId = window.setInterval(() => {
+      void poll();
+    }, 25_000);
   };
+
+  const onVisChange = () => {
+    if (!document.hidden && !cancelled) {
+      void poll();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisChange);
 
   void start();
 
   return () => {
     cancelled = true;
-    if (unsubSnapshot) unsubSnapshot();
+    document.removeEventListener('visibilitychange', onVisChange);
+    if (timerId !== null) window.clearInterval(timerId);
   };
 }
 
@@ -2346,22 +2158,19 @@ export async function updateLaporanStatusAktivitas(
   laporanId: string,
   statusAktivitas: StatusAktivitas
 ): Promise<void> {
-  const path = `laporan_rumah/${laporanId}`;
-  try {
-    const snap = await getDoc(doc(db, 'laporan_rumah', laporanId));
-    if (snap.exists() && snap.data().status_evaluasi === 'Sudah dievaluasi') {
-      throw new Error('Laporan ini sudah dievaluasi oleh guru tahfidz sehingga statusnya tidak dapat diubah lagi.');
-    }
-    await updateDoc(doc(db, 'laporan_rumah', laporanId), {
-      status_aktivitas: statusAktivitas,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('sudah dievaluasi')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.UPDATE, path);
+  const existing = await sbSelectOne<{ status_evaluasi?: string }>(
+    'laporan_rumah',
+    `select=status_evaluasi&id=eq.${encodeURIComponent(laporanId)}`
+  );
+  if (existing?.status_evaluasi === 'Sudah dievaluasi') {
+    throw new Error(
+      'Laporan ini sudah dievaluasi oleh guru tahfidz sehingga statusnya tidak dapat diubah lagi.'
+    );
   }
+  await sbUpdate('laporan_rumah', `id=eq.${encodeURIComponent(laporanId)}`, {
+    status_aktivitas: statusAktivitas,
+    updated_at: nowIso(),
+  });
 }
 
 export async function saveEvaluasiGuru(
@@ -2373,43 +2182,36 @@ export async function saveEvaluasiGuru(
   },
   actor: AuthUser
 ): Promise<void> {
-  const path = `laporan_rumah/${laporan.id}`;
-  const evaluatorUid = auth.currentUser?.uid || actor.uid;
+  const current = getCurrentAuthUser();
+  const evaluatorUid = current?.id || actor.uid;
   const safeNilai =
     payload.nilai_evaluasi === null || !Number.isFinite(payload.nilai_evaluasi)
       ? null
       : Math.min(Math.max(Math.round(payload.nilai_evaluasi * 100) / 100, 0), 100);
-  try {
-    await updateDoc(doc(db, 'laporan_rumah', laporan.id), {
-      status_evaluasi: payload.status_evaluasi,
-      nilai_evaluasi: safeNilai,
-      catatan_guru: clip(payload.catatan_guru, 500),
-      dievaluasi_oleh: evaluatorUid,
-      dievaluasi_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-      nama_evaluator: clip(actor.nama_lengkap, 120),
-      updatedAt: serverTimestamp(),
-    });
-    await writeActivityLog({
-      user: actor,
-      aksi: 'EVALUASI_HAFALAN_RUMAH',
-      entitas: 'laporan_rumah',
-      entitasId: laporan.id,
-      detail: `${laporan.nama_siswa || laporan.siswa_id}: ${payload.status_evaluasi}${
-        safeNilai !== null ? ` (${safeNilai})` : ''
-      }`,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  const stamp = nowIso();
+
+  await sbUpdate('laporan_rumah', `id=eq.${encodeURIComponent(laporan.id)}`, {
+    status_evaluasi: payload.status_evaluasi,
+    nilai_evaluasi: safeNilai,
+    catatan_guru: clip(payload.catatan_guru, 500),
+    dievaluasi_oleh: evaluatorUid,
+    dievaluasi_at: stamp.slice(0, 19).replace('T', ' '),
+    nama_evaluator: clip(actor.nama_lengkap, 120),
+    updated_at: stamp,
+  });
+  await writeActivityLog({
+    user: actor,
+    aksi: 'EVALUASI_HAFALAN_RUMAH',
+    entitas: 'laporan_rumah',
+    entitasId: laporan.id,
+    detail: `${laporan.nama_siswa || laporan.siswa_id}: ${payload.status_evaluasi}${
+      safeNilai !== null ? ` (${safeNilai})` : ''
+    }`,
+  });
 }
 
 export async function deleteLaporanRumah(id: string): Promise<void> {
-  const path = `laporan_rumah/${id}`;
-  try {
-    await deleteDoc(doc(db, 'laporan_rumah', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  await sbDelete('laporan_rumah', `id=eq.${encodeURIComponent(id)}`);
 }
 
 // ==================== MONITORING & LAPORAN AGGREGATION ====================
@@ -2520,7 +2322,8 @@ export async function fetchMonitoringSummary(user: AuthUser): Promise<Monitoring
   const perKelas = Array.from(classMap.values()).map((c) => ({
     ...c,
     juz30_persen: c.juz30_total > 0 ? Math.round((c.juz30_tercapai / c.juz30_total) * 100) : 0,
-    fashohati_persen: c.fashohati_total > 0 ? Math.round((c.fashohati_tercapai / c.fashohati_total) * 100) : 0,
+    fashohati_persen:
+      c.fashohati_total > 0 ? Math.round((c.fashohati_tercapai / c.fashohati_total) * 100) : 0,
   }));
 
   const monthMap = new Map<
@@ -2579,9 +2382,9 @@ export async function seedSampleSchoolData(actor: AuthUser): Promise<{
   guruCount: number;
   siswaCount: number;
 }> {
-  const existingGurus = await getDocs(query(collection(db, 'guru'), limit(1)));
-  if (!existingGurus.empty) {
-    throw new Error('Data guru/siswa sudah tersedia di Firestore.');
+  const existingGurus = await sbSelect<{ id: string }>('guru', 'select=id&limit=1');
+  if (existingGurus.length > 0) {
+    throw new Error('Data guru/siswa sudah tersedia di Supabase.');
   }
 
   await seedDefaultCurriculumAndClassesOnce();
@@ -2592,34 +2395,42 @@ export async function seedSampleSchoolData(actor: AuthUser): Promise<{
   const k5a = kelases.find((k) => k.nama_kelas === '5A') || kelases[0];
   const k6a = kelases.find((k) => k.nama_kelas === '6A') || kelases[0];
 
-  const batch = writeBatch(db);
+  const stamp = nowIso();
   const g1Id = 'guru_yusuf';
   const g2Id = 'guru_aminah';
   const g1Nama = 'Ustadz Muhammad Yusuf, S.Pd.I';
   const g2Nama = 'Ustadzah Siti Aminah, S.Pd.I';
 
-  batch.set(doc(db, 'guru', g1Id), {
-    id: g1Id,
-    nip: '198704122015031002',
-    nama: g1Nama,
-    no_hp: '081234567801',
-    email: 'yusuf@misyuriyah.sch.id',
-    spesialisasi: 'Tahfidz Juz 30 & Fashohati',
-    aktif: true,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'guru', g2Id), {
-    id: g2Id,
-    nip: '199008192018022004',
-    nama: g2Nama,
-    no_hp: '081234567802',
-    email: 'aminah@misyuriyah.sch.id',
-    spesialisasi: "Tahfidz Al-Qur'an Juz 30",
-    aktif: true,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  await sbUpsert(
+    'guru',
+    [
+      {
+        id: g1Id,
+        nip: '198704122015031002',
+        nama: g1Nama,
+        no_hp: '081234567801',
+        email: 'yusuf@misyuriyah.sch.id',
+        spesialisasi: 'Tahfidz Juz 30 & Fashohati',
+        aktif: true,
+        kelas_ids: [],
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      {
+        id: g2Id,
+        nip: '199008192018022004',
+        nama: g2Nama,
+        no_hp: '081234567802',
+        email: 'aminah@misyuriyah.sch.id',
+        spesialisasi: "Tahfidz Al-Qur'an Juz 30",
+        aktif: true,
+        kelas_ids: [],
+        created_at: stamp,
+        updated_at: stamp,
+      },
+    ],
+    'id'
+  );
 
   const sampleSiswas = [
     {
@@ -2672,8 +2483,9 @@ export async function seedSampleSchoolData(actor: AuthUser): Promise<{
     },
   ];
 
-  for (const s of sampleSiswas) {
-    batch.set(doc(db, 'siswa', s.id), {
+  await sbUpsert(
+    'siswa',
+    sampleSiswas.map((s) => ({
       id: s.id,
       nisn: s.nisn,
       nis: s.nis,
@@ -2687,93 +2499,109 @@ export async function seedSampleSchoolData(actor: AuthUser): Promise<{
       nama_wali: s.wali,
       no_hp_wali: s.hp,
       aktif: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+      created_at: stamp,
+      updated_at: stamp,
+    })),
+    'id'
+  );
 
   const m1 = masters[0];
   const m2 = masters[1] || masters[0];
   if (m1) {
-    batch.set(doc(db, 'target_hafalan', 'tgt_sample_1'), {
-      siswa_id: 'sis_zaki',
-      guru_tahfidz_id: g2Id,
-      master_hafalan_id: m1.id,
-      ayat_awal: 1,
-      ayat_akhir: m1.jumlah_ayat,
-      semester: 'Ganjil',
-      tahun_pelajaran: '2026/2027',
-      batas_waktu: '2026-12-20',
-      catatan: 'Target kelas 1 semester ganjil',
-      ditetapkan_oleh: actor.uid,
-      nama_penetap: actor.nama_lengkap,
-      status: 'Tercapai',
-      nama_siswa: 'Ahmad Zaki Pratama',
-      nama_kelas: k1a?.nama_kelas || '1A',
-      nama_guru_tahfidz: g2Nama,
-      kategori: m1.kategori,
-      judul_hafalan: m1.judul,
-      jumlah_ayat: m1.jumlah_ayat,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'setoran_sekolah', 'set_sample_1'), {
-      siswa_id: 'sis_zaki',
-      guru_id: g2Id,
-      guru_tahfidz_id: g2Id,
-      master_hafalan_id: m1.id,
-      tanggal: '2026-11-12',
-      ayat_awal: 1,
-      ayat_akhir: m1.jumlah_ayat,
-      nilai: 92,
-      predikat: 'Mumtaz',
-      catatan: 'Makhraj huruf sudah jelas dan lancar.',
-      nama_siswa: 'Ahmad Zaki Pratama',
-      nis: '260101',
-      nama_kelas: k1a?.nama_kelas || '1A',
-      nama_guru: g2Nama,
-      kategori: m1.kategori,
-      judul_hafalan: m1.judul,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'laporan_rumah', 'lap_sample_1'), {
-      siswa_id: 'sis_zaki',
-      guru_tahfidz_id: g2Id,
-      master_hafalan_id: m2.id,
-      jenis_kegiatan: 'Hafalan Baru',
-      tanggal: '2026-11-26',
-      ayat_awal: 1,
-      ayat_akhir: m2.jumlah_ayat,
-      durasi_menit: 20,
-      catatan_siswa: 'Mengulang bersama ibu setelah Maghrib.',
-      status_aktivitas: 'Selesai menurut siswa',
-      status_evaluasi: 'Belum dievaluasi',
-      nilai_evaluasi: null,
-      catatan_guru: '',
-      dievaluasi_oleh: null,
-      dievaluasi_at: null,
-      nama_evaluator: '',
-      nama_siswa: 'Ahmad Zaki Pratama',
-      nis: '260101',
-      nama_kelas: k1a?.nama_kelas || '1A',
-      nama_guru_tahfidz: g2Nama,
-      kategori: m2.kategori,
-      judul_hafalan: m2.judul,
-      audio_id: null,
-      audio_mime: null,
-      audio_size: null,
-      audio_durasi: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await sbUpsert(
+      'target_hafalan',
+      {
+        id: 'tgt_sample_1',
+        siswa_id: 'sis_zaki',
+        guru_tahfidz_id: g2Id,
+        master_hafalan_id: m1.id,
+        ayat_awal: 1,
+        ayat_akhir: m1.jumlah_ayat,
+        semester: 'Ganjil',
+        tahun_pelajaran: '2026/2027',
+        batas_waktu: '2026-12-20',
+        catatan: 'Target kelas 1 semester ganjil',
+        ditetapkan_oleh: actor.uid,
+        nama_penetap: actor.nama_lengkap,
+        status: 'Tercapai',
+        nama_siswa: 'Ahmad Zaki Pratama',
+        nama_kelas: k1a?.nama_kelas || '1A',
+        nama_guru_tahfidz: g2Nama,
+        kategori: m1.kategori,
+        judul_hafalan: m1.judul,
+        jumlah_ayat: m1.jumlah_ayat,
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      'id'
+    );
+    await sbUpsert(
+      'setoran_sekolah',
+      {
+        id: 'set_sample_1',
+        siswa_id: 'sis_zaki',
+        guru_id: g2Id,
+        guru_tahfidz_id: g2Id,
+        master_hafalan_id: m1.id,
+        tanggal: '2026-11-12',
+        ayat_awal: 1,
+        ayat_akhir: m1.jumlah_ayat,
+        nilai: 92,
+        predikat: 'Mumtaz',
+        catatan: 'Makhraj huruf sudah jelas dan lancar.',
+        nama_siswa: 'Ahmad Zaki Pratama',
+        nis: '260101',
+        nama_kelas: k1a?.nama_kelas || '1A',
+        nama_guru: g2Nama,
+        kategori: m1.kategori,
+        judul_hafalan: m1.judul,
+        created_at: stamp,
+      },
+      'id'
+    );
+    await sbUpsert(
+      'laporan_rumah',
+      {
+        id: 'lap_sample_1',
+        siswa_id: 'sis_zaki',
+        guru_tahfidz_id: g2Id,
+        master_hafalan_id: m2.id,
+        jenis_kegiatan: 'Hafalan Baru',
+        tanggal: '2026-11-26',
+        ayat_awal: 1,
+        ayat_akhir: m2.jumlah_ayat,
+        durasi_menit: 20,
+        catatan_siswa: 'Mengulang bersama ibu setelah Maghrib.',
+        status_aktivitas: 'Selesai menurut siswa',
+        status_evaluasi: 'Belum dievaluasi',
+        nilai_evaluasi: null,
+        catatan_guru: '',
+        dievaluasi_oleh: null,
+        dievaluasi_at: null,
+        nama_evaluator: '',
+        nama_siswa: 'Ahmad Zaki Pratama',
+        nis: '260101',
+        nama_kelas: k1a?.nama_kelas || '1A',
+        nama_guru_tahfidz: g2Nama,
+        kategori: m2.kategori,
+        judul_hafalan: m2.judul,
+        audio_id: null,
+        audio_url: null,
+        audio_mime: null,
+        audio_size: null,
+        audio_durasi: null,
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      'id'
+    );
   }
 
-  await batch.commit();
   await writeActivityLog({
     user: actor,
     aksi: 'MUAT_DATA_CONTOH',
     entitas: 'system',
-    detail: 'Memuat 2 guru tahfidz dan 4 siswa contoh ke Firestore',
+    detail: 'Memuat 2 guru tahfidz dan 4 siswa contoh ke Supabase',
   });
   return { guruCount: 2, siswaCount: 4 };
 }

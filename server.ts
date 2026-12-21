@@ -18,7 +18,7 @@ async function startServer() {
   app.use(express.urlencoded({ limit: '15mb', extended: true }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'SIKHA MI', db: 'firestore' });
+    res.json({ ok: true, app: 'SIKHA MI', db: 'supabase' });
   });
 
   app.use('/api', mediaRouter);

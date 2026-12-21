@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { registerSW } from 'virtual:pwa-register';
-import { auth } from './firebase';
+import { getCurrentAuthUser, onSupabaseAuthChange, sbSignOut } from './lib/supabase';
 import { formatAppError } from './lib/api';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -80,12 +79,13 @@ export default function App() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setBootError(formatAppError(err, 'Gagal terhubung ke Firebase Firestore.'));
+          setBootError(formatAppError(err, 'Gagal terhubung ke Supabase.'));
         }
       });
 
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
+    const unsub = onSupabaseAuthChange(async (session) => {
+      const sbUser = session?.user;
+      if (!sbUser) {
         if (!cancelled) {
           setUser(null);
           setPengaturan({});
@@ -95,18 +95,7 @@ export default function App() {
       }
 
       try {
-        let synced: AuthUser;
-        try {
-          synced = await syncUserProfileOnAuth(fbUser);
-        } catch (firstErr) {
-          const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
-          if (msg.includes('offline') || msg.includes('unavailable')) {
-            await new Promise((r) => setTimeout(r, 1200));
-            synced = await syncUserProfileOnAuth(fbUser);
-          } else {
-            throw firstErr;
-          }
-        }
+        const synced = await syncUserProfileOnAuth(sbUser);
         const cfg = await fetchPengaturanMap().catch(() => ({} as Record<string, string>));
         if (!cancelled) {
           setUser(synced);
@@ -123,7 +112,7 @@ export default function App() {
         }
       } catch (err) {
         if (!cancelled) {
-          setBootError(formatAppError(err, 'Gagal memuat profil pengguna dari Firestore.'));
+          setBootError(formatAppError(err, 'Gagal memuat profil pengguna dari Supabase.'));
         }
       } finally {
         if (!cancelled) {
@@ -196,7 +185,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      await sbSignOut();
     } finally {
       setUser(null);
       setActiveTab('dashboard');
@@ -210,10 +199,10 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
         <div className="max-w-md w-full rounded-xl border border-red-200 bg-white p-6 text-center space-y-3">
-          <h1 className="text-lg font-bold text-slate-900">Koneksi Firebase Bermasalah</h1>
+          <h1 className="text-lg font-bold text-slate-900">Koneksi Supabase Bermasalah</h1>
           <p className="text-sm text-red-700">{bootError}</p>
           <div className="flex items-center justify-center gap-2 pt-2">
-            {auth.currentUser && (
+            {getCurrentAuthUser() && (
               <button
                 type="button"
                 onClick={handleLogout}
@@ -278,7 +267,7 @@ export default function App() {
             </div>
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Akun Google Anda telah tercatat di sistem, tetapi belum diaktifkan atau belum ditautkan ke profil Guru Tahfidz / Siswa oleh Administrator Madrasah ({BOOTSTRAPPED_ADMIN_EMAIL}).
+            Akun Anda telah tercatat di sistem, tetapi belum diaktifkan atau belum ditautkan ke profil Guru Tahfidz / Siswa oleh Administrator Madrasah ({BOOTSTRAPPED_ADMIN_EMAIL}).
           </p>
           <p className="text-xs text-slate-500 leading-relaxed">
             Silakan hubungi Operator/Administrator Madrasah untuk mengaktifkan akun melalui menu <strong>Manajemen Pengguna</strong>, lalu muat ulang halaman ini.
