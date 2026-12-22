@@ -17,10 +17,13 @@ interface MurojaahMateriConfigModalProps {
     kelasId: string;
     murojaah_master_ids: string[];
     murojaah_catatan: string;
+    izinkan_hafalan_baru: boolean;
+    hafalan_baru_master_ids: string[];
   }) => void;
 }
 
 type FilterTab = 'ALL' | HafalanCategory;
+type ConfigSection = 'murojaah' | 'hafalan_baru';
 
 export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps> = ({
   kelas,
@@ -31,8 +34,15 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
 }) => {
   const [masters, setMasters] = useState<MasterHafalanItem[]>(externalMasters || []);
   const [loading, setLoading] = useState(!externalMasters || externalMasters.length === 0);
+  const [configSection, setConfigSection] = useState<ConfigSection>('murojaah');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(kelas.murojaah_master_ids || [])
+  );
+  const [allowHafalanBaru, setAllowHafalanBaru] = useState<boolean>(
+    Boolean(kelas.izinkan_hafalan_baru)
+  );
+  const [selectedBaruIds, setSelectedBaruIds] = useState<Set<string>>(
+    () => new Set(kelas.hafalan_baru_master_ids || [])
   );
   const [catatan, setCatatan] = useState(kelas.murojaah_catatan || '');
   const [search, setSearch] = useState('');
@@ -42,8 +52,16 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
 
   useEffect(() => {
     setSelectedIds(new Set(kelas.murojaah_master_ids || []));
+    setAllowHafalanBaru(Boolean(kelas.izinkan_hafalan_baru));
+    setSelectedBaruIds(new Set(kelas.hafalan_baru_master_ids || []));
     setCatatan(kelas.murojaah_catatan || '');
-  }, [kelas.id, kelas.murojaah_master_ids, kelas.murojaah_catatan]);
+  }, [
+    kelas.id,
+    kelas.murojaah_master_ids,
+    kelas.murojaah_catatan,
+    kelas.izinkan_hafalan_baru,
+    kelas.hafalan_baru_master_ids,
+  ]);
 
   useEffect(() => {
     if (externalMasters && externalMasters.length > 0) {
@@ -81,8 +99,11 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
     });
   }, [masters, filterTab, search]);
 
+  const activeSet = configSection === 'murojaah' ? selectedIds : selectedBaruIds;
+  const setActiveSet = configSection === 'murojaah' ? setSelectedIds : setSelectedBaruIds;
+
   const toggleItem = (id: string) => {
-    setSelectedIds((prev) => {
+    setActiveSet((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -91,7 +112,7 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
   };
 
   const handleSelectAllFiltered = () => {
-    setSelectedIds((prev) => {
+    setActiveSet((prev) => {
       const next = new Set(prev);
       filteredMasters.forEach((m) => next.add(m.id));
       return next;
@@ -105,11 +126,11 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
       return t === gradeStr || t.split(/[,\s-]+/).includes(gradeStr);
     });
     if (matching.length === 0) return;
-    setSelectedIds(new Set(matching.map((m) => m.id)));
+    setActiveSet(new Set(matching.map((m) => m.id)));
   };
 
   const handleClearAll = () => {
-    setSelectedIds(new Set());
+    setActiveSet(new Set());
   };
 
   const handleSave = async () => {
@@ -119,16 +140,26 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
       const orderedIds = masters
         .filter((m) => selectedIds.has(m.id))
         .map((m) => m.id);
+      const orderedBaruIds = masters
+        .filter((m) => selectedBaruIds.has(m.id))
+        .map((m) => m.id);
       const result = await saveKelasMurojaahConfig(
         kelas.id,
         kelas.nama_kelas,
-        { masterIds: orderedIds, catatan },
+        {
+          masterIds: orderedIds,
+          catatan,
+          izinkanHafalanBaru: allowHafalanBaru,
+          hafalanBaruMasterIds: orderedBaruIds,
+        },
         user
       );
       onSaved({
         kelasId: kelas.id,
         murojaah_master_ids: result.murojaah_master_ids,
         murojaah_catatan: result.murojaah_catatan,
+        izinkan_hafalan_baru: result.izinkan_hafalan_baru,
+        hafalan_baru_master_ids: result.hafalan_baru_master_ids,
       });
       onClose();
     } catch (err) {
@@ -139,8 +170,8 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
   };
 
   const selectedList = useMemo(
-    () => masters.filter((m) => selectedIds.has(m.id)),
-    [masters, selectedIds]
+    () => masters.filter((m) => activeSet.has(m.id)),
+    [masters, activeSet]
   );
 
   return (
@@ -173,23 +204,85 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 whitespace-pre-wrap">
               {error}
             </div>
           )}
 
-          {/* Info box */}
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 leading-relaxed">
-            {selectedIds.size === 0 ? (
-              <span>
-                Saat ini <strong>tidak ada surat yang dibatasi</strong> — semua surat Juz 30 &amp; Jilid Fashohati akan muncul di link siswa. Centang surat tertentu di bawah jika ingin membatasi tugas setoran.
-              </span>
-            ) : (
-              <span>
-                <strong>{selectedIds.size} materi dipilih</strong> untuk link murojaah Kelas {kelas.nama_kelas}. Perubahan otomatis berlaku pada QR &amp; link kelas tanpa perlu membagikan ulang tautan baru.
-              </span>
-            )}
+          {/* Section Switcher: Murojaah vs Hafalan Baru dari Rumah */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setConfigSection('murojaah')}
+              className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                configSection === 'murojaah'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Surat Murojaah ({selectedIds.size > 0 ? selectedIds.size : 'Semua'})
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigSection('hafalan_baru')}
+              className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                configSection === 'hafalan_baru'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Hafalan Baru ({allowHafalanBaru ? (selectedBaruIds.size > 0 ? selectedBaruIds.size : 'Aktif') : 'Off'})
+            </button>
           </div>
+
+          {/* Toggle Hafalan Baru dari Rumah */}
+          <label className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-3 cursor-pointer">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-amber-950">
+                Izinkan Laporan Hafalan Baru dari Rumah pada Link Kelas Ini
+              </p>
+              <p className="text-[11px] text-amber-900/90 mt-0.5 leading-relaxed">
+                Jika diaktifkan, siswa dapat memilih jenis laporan <strong>Murojaah</strong> atau <strong>Hafalan Baru</strong> saat membuka link/QR kelas ini.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={allowHafalanBaru}
+              onChange={(e) => setAllowHafalanBaru(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0 cursor-pointer"
+            />
+          </label>
+
+          {/* Info box */}
+          {configSection === 'murojaah' ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 leading-relaxed">
+              {selectedIds.size === 0 ? (
+                <span>
+                  Saat ini <strong>surat Murojaah tidak dibatasi</strong> — semua surat Juz 30 &amp; Jilid Fashohati akan muncul di link siswa. Centang surat tertentu di bawah jika ingin membatasi tugas murojaah.
+                </span>
+              ) : (
+                <span>
+                  <strong>{selectedIds.size} materi Murojaah dipilih</strong> untuk link Kelas {kelas.nama_kelas}. Perubahan otomatis berlaku pada QR &amp; link kelas tanpa perlu membagikan ulang tautan baru.
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 leading-relaxed">
+              {!allowHafalanBaru ? (
+                <span>
+                  Laporan <strong>Hafalan Baru dari Rumah</strong> sedang <strong>nonaktif</strong> untuk Kelas {kelas.nama_kelas}. Centang kotak di atas untuk mengaktifkannya di link siswa.
+                </span>
+              ) : selectedBaruIds.size === 0 ? (
+                <span>
+                  Laporan <strong>Hafalan Baru aktif</strong> tanpa pembatasan surat — siswa dapat memilih semua surat Juz 30 &amp; Jilid Fashohati. Centang surat tertentu di bawah jika ingin membatasi.
+                </span>
+              ) : (
+                <span>
+                  <strong>{selectedBaruIds.size} materi Hafalan Baru dipilih</strong> untuk link Kelas {kelas.nama_kelas}.
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Search & Filter Tabs */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
@@ -264,7 +357,7 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
               {filteredMasters.map((m) => {
-                const checked = selectedIds.has(m.id);
+                const checked = activeSet.has(m.id);
                 const isQuran = m.kategori === "Hafalan Al-Qur'an";
                 return (
                   <button
@@ -312,7 +405,7 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
           {selectedList.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold text-slate-700">
-                Ringkasan Surat yang Akan Muncul di Link ({selectedList.length}):
+                Ringkasan Surat {configSection === 'murojaah' ? 'Murojaah' : 'Hafalan Baru'} ({selectedList.length}):
               </p>
               <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
                 {selectedList.map((m) => (
@@ -350,9 +443,12 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
         {/* Footer */}
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
           <span className="text-xs font-medium text-slate-600">
-            {selectedIds.size > 0
-              ? `${selectedIds.size} surat/materi dipilih`
-              : 'Menampilkan semua surat & jilid'}
+            Murojaah: {selectedIds.size > 0 ? `${selectedIds.size} materi` : 'Semua'} · Hafalan Baru:{' '}
+            {allowHafalanBaru
+              ? selectedBaruIds.size > 0
+                ? `${selectedBaruIds.size} materi`
+                : 'Aktif (Semua)'
+              : 'Nonaktif'}
           </span>
           <div className="flex items-center justify-end gap-2">
             <button

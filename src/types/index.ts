@@ -57,6 +57,8 @@ export interface KelasItem {
   jumlah_siswa?: number;
   murojaah_master_ids?: string[];
   murojaah_catatan?: string;
+  izinkan_hafalan_baru?: boolean;
+  hafalan_baru_master_ids?: string[];
 }
 
 export interface GuruItem {
@@ -87,6 +89,8 @@ export interface SiswaItem {
   nama_guru_tahfidz?: string | null;
   murojaah_master_ids?: string[];
   murojaah_catatan?: string;
+  izinkan_hafalan_baru?: boolean | null;
+  hafalan_baru_master_ids?: string[];
 }
 
 export interface MasterHafalanItem {

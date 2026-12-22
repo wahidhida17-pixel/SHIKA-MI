@@ -21,8 +21,10 @@ import {
   fitInBox,
   formatTanggalIndonesia,
   getKopLines,
+  getLocalIsoToday,
   loadImageAsset,
   safeFilePart,
+  type BelumKirimExportOptions,
   type BukuPenghubungPdfOptions,
   type ExportRaportPdfOptions,
   type LoadedImageAsset,
@@ -1131,3 +1133,157 @@ export async function exportRaportWord(options: ExportRaportPdfOptions): Promise
   const blob = await Packer.toBlob(doc);
   downloadBlob(blob, fileName.replace(/\.pdf$/i, '.docx'));
 }
+
+export async function exportBelumKirimWord(options: BelumKirimExportOptions): Promise<void> {
+  const {
+    pengaturan,
+    judulPeriode,
+    rentangLabel,
+    filterKelasLabel,
+    filterAktivitasLabel,
+    totalSiswa,
+    sudahKirim,
+    belumKirim,
+    rows,
+    namaPenandatangan,
+  } = options;
+
+  const [logoKiri, logoKanan, ttdKepala] = await Promise.all([
+    loadImageAsset(pengaturan.kop_logo_kiri_url || pengaturan.logo_url || ''),
+    loadImageAsset(pengaturan.kop_logo_kanan_url || ''),
+    loadImageAsset(pengaturan.ttd_kepala_url || ''),
+  ]);
+
+  const persen = totalSiswa > 0 ? Math.round((sudahKirim / totalSiswa) * 100) : 0;
+  const kota = pengaturan.kota_surat || 'Brebes';
+  const kepalaNama = pengaturan.kepala_madrasah || 'H. Ahmad Fauzi, S.Pd.I';
+  const kepalaNip = pengaturan.nip_kepala_madrasah || '';
+
+  const kpiCell = (label: string, value: string, bg: string, color: string) =>
+    new TableCell({
+      width: { size: 25, type: WidthType.PERCENTAGE },
+      shading: { fill: bg, type: ShadingType.CLEAR, color: 'auto' },
+      borders: BORDER_THIN,
+      margins: { top: 70, bottom: 70, left: 60, right: 60 },
+      children: [
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 20 },
+          children: [txt(label, { bold: true, size: 7, color: '64748B' })],
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0 },
+          children: [txt(value, { bold: true, size: 12, color })],
+        }),
+      ],
+    });
+
+  const children: Array<Paragraph | Table> = [
+    buildKopSuratTable(pengaturan, logoKiri, logoKanan),
+    new Paragraph({ spacing: { before: 160, after: 40 }, alignment: AlignmentType.CENTER, children: [
+      txt('LAPORAN SISWA BELUM MENGIRIMKAN HAFALAN RUMAH / MUROJAAH', {
+        bold: true,
+        size: 12,
+        color: '064E3B',
+      }),
+    ]}),
+    new Paragraph({ spacing: { before: 0, after: 25 }, alignment: AlignmentType.CENTER, children: [
+      txt(`${judulPeriode} · ${rentangLabel}`, { size: 9.5, color: '334155' }),
+    ]}),
+    new Paragraph({ spacing: { before: 0, after: 120 }, alignment: AlignmentType.CENTER, children: [
+      txt(`Kelas: ${filterKelasLabel}  |  Jenis Kegiatan: ${filterAktivitasLabel}`, {
+        size: 8.5,
+        color: '475569',
+      }),
+    ]}),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({
+          children: [
+            kpiCell('TOTAL SISWA', String(totalSiswa), 'F8FAFC', '0F172A'),
+            kpiCell('SUDAH MENGIRIM', String(sudahKirim), 'ECFDF5', '065F46'),
+            kpiCell('BELUM MENGIRIM', String(belumKirim), 'FEF2F2', 'B91C1C'),
+            kpiCell('PARTISIPASI', `${persen}%`, 'FFFBEB', '92400E'),
+          ],
+        }),
+      ],
+    }),
+    new Paragraph({ spacing: { before: 120, after: 0 }, children: [] }),
+    buildStyledDataTable({
+      headers: ['No', 'Nama Siswa', 'NIS', 'Kelas', 'Guru Tahfidz', 'Wali Murid / HP', 'Keterangan'],
+      colWidths: [6, 22, 10, 9, 17, 22, 14],
+      aligns: ['center', 'left', 'center', 'center', 'left', 'left', 'left'],
+      headerBg: '064E3B',
+      rows: rows.map((r, i) => [
+        String(i + 1),
+        r.nama,
+        r.nis || '-',
+        r.nama_kelas || '-',
+        r.nama_guru_tahfidz || '-',
+        r.nama_wali
+          ? `${r.nama_wali}${r.no_hp_wali ? ` (${r.no_hp_wali})` : ''}`
+          : r.no_hp_wali || '-',
+        r.catatan || 'Belum mengirim',
+      ]),
+      emptyText: 'Alhamdulillah, seluruh siswa telah mengirimkan laporan pada periode ini.',
+      fontSize: 8.5,
+    }),
+    new Paragraph({ spacing: { before: 220, after: 0 }, children: [] }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: BORDER_NONE,
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            buildSignatureCell({
+              line1: 'Mengetahui,',
+              line2: 'Kepala Madrasah',
+              image: ttdKepala,
+              name: kepalaNama,
+              nip: kepalaNip || undefined,
+              widthPct: 50,
+            }),
+            buildSignatureCell({
+              line1: `${kota}, ${formatTanggalIndonesia(getLocalIsoToday())}`,
+              line2: 'Guru Tahfidz / Admin',
+              image: null,
+              name: namaPenandatangan || '( .................................... )',
+              underlineName: Boolean(namaPenandatangan),
+              widthPct: 50,
+            }),
+          ],
+        }),
+      ],
+    }),
+  ];
+
+  const doc = new Document({
+    sections: [
+      {
+        properties: {
+          page: {
+            size: { width: 11906, height: 16838, orientation: PageOrientation.PORTRAIT },
+            margin: { top: 680, bottom: 680, left: 720, right: 720 },
+          },
+        },
+        footers: {
+          default: buildFooter(
+            `SIKHA MI ${pengaturan.nama_instansi || 'MI Syuriyah Pebatan'} — Laporan Belum Mengirim (${rentangLabel})`
+          ),
+        },
+        children,
+      },
+    ],
+  });
+
+  const blob = await Packer.toBlob(doc);
+  const safeName = (
+    options.fileName ||
+    `Laporan_Belum_Kirim_${safeFilePart(judulPeriode)}_${safeFilePart(filterKelasLabel)}_${safeFilePart(rentangLabel)}.docx`
+  ).replace(/\.pdf$/i, '.docx');
+  downloadBlob(blob, safeName);
+}
+

@@ -978,6 +978,8 @@ export async function fetchKelasList(user?: AuthUser): Promise<KelasItem[]> {
     tahun_pelajaran: String(data.tahun_pelajaran ?? '2026/2027'),
     murojaah_master_ids: toStringArray(data.murojaah_master_ids),
     murojaah_catatan: typeof data.murojaah_catatan === 'string' ? data.murojaah_catatan : '',
+    izinkan_hafalan_baru: Boolean(data.izinkan_hafalan_baru),
+    hafalan_baru_master_ids: toStringArray(data.hafalan_baru_master_ids),
   }));
 
   if (user?.role === 'GURU') {
@@ -1021,6 +1023,8 @@ export async function saveKelas(
       tahun_pelajaran: clip(payload.tahun_pelajaran || '2026/2027', 20),
       murojaah_master_ids: [],
       murojaah_catatan: '',
+      izinkan_hafalan_baru: false,
+      hafalan_baru_master_ids: [],
       created_at: stamp,
       updated_at: stamp,
     });
@@ -1038,19 +1042,55 @@ export async function saveKelas(
 export async function saveKelasMurojaahConfig(
   kelasId: string,
   namaKelas: string,
-  payload: { masterIds: string[]; catatan: string },
+  payload: {
+    masterIds: string[];
+    catatan: string;
+    izinkanHafalanBaru?: boolean;
+    hafalanBaruMasterIds?: string[];
+  },
   actor: AuthUser
-): Promise<{ murojaah_master_ids: string[]; murojaah_catatan: string }> {
+): Promise<{
+  murojaah_master_ids: string[];
+  murojaah_catatan: string;
+  izinkan_hafalan_baru: boolean;
+  hafalan_baru_master_ids: string[];
+}> {
   const cleanIds = Array.from(
     new Set(payload.masterIds.map((id) => clip(id, 128)).filter(Boolean))
   ).slice(0, 100);
   const cleanCatatan = clip(payload.catatan, 300);
+  const allowBaru = Boolean(payload.izinkanHafalanBaru);
+  const cleanBaruIds = Array.from(
+    new Set((payload.hafalanBaruMasterIds || []).map((id) => clip(id, 128)).filter(Boolean))
+  ).slice(0, 100);
 
-  await sbUpdate('kelas', `id=eq.${encodeURIComponent(kelasId)}`, {
+  const updateBody: Record<string, unknown> = {
     murojaah_master_ids: cleanIds,
     murojaah_catatan: cleanCatatan,
     updated_at: nowIso(),
-  });
+  };
+  if (payload.izinkanHafalanBaru !== undefined) {
+    updateBody.izinkan_hafalan_baru = allowBaru;
+  }
+  if (payload.hafalanBaruMasterIds !== undefined) {
+    updateBody.hafalan_baru_master_ids = cleanBaruIds;
+  }
+
+  try {
+    await sbUpdate('kelas', `id=eq.${encodeURIComponent(kelasId)}`, updateBody);
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (
+      rawMsg.includes('izinkan_hafalan_baru') ||
+      rawMsg.includes('hafalan_baru_master_ids') ||
+      rawMsg.includes('PGRST204')
+    ) {
+      throw new Error(
+        `Kolom pengaturan Hafalan Baru belum tersedia di tabel public.kelas Supabase. Jalankan perintah ALTER TABLE di SQL Editor Supabase terlebih dahulu.\nDetail: ${rawMsg}`
+      );
+    }
+    throw err;
+  }
   try {
     localStorage.removeItem('sikha_portal_kelas');
   } catch {
@@ -1061,14 +1101,13 @@ export async function saveKelasMurojaahConfig(
     aksi: 'ATUR_SURAT_MUROJAAH_KELAS',
     entitas: 'kelas',
     entitasId: kelasId,
-    detail:
-      cleanIds.length > 0
-        ? `Kelas ${namaKelas}: membatasi ${cleanIds.length} surat/materi pada link murojaah`
-        : `Kelas ${namaKelas}: menampilkan semua surat/materi pada link murojaah`,
+    detail: `Kelas ${namaKelas}: murojaah=${cleanIds.length > 0 ? `${cleanIds.length} materi` : 'semua'}, hafalan baru=${allowBaru ? `aktif (${cleanBaruIds.length > 0 ? `${cleanBaruIds.length} materi` : 'semua'})` : 'nonaktif'}`,
   });
   return {
     murojaah_master_ids: cleanIds,
     murojaah_catatan: cleanCatatan,
+    izinkan_hafalan_baru: allowBaru,
+    hafalan_baru_master_ids: cleanBaruIds,
   };
 }
 
@@ -1202,6 +1241,9 @@ function mapSiswaRow(d: Record<string, unknown>): SiswaItem {
     aktif: Boolean(d.aktif),
     murojaah_master_ids: toStringArray(d.murojaah_master_ids),
     murojaah_catatan: typeof d.murojaah_catatan === 'string' ? d.murojaah_catatan : '',
+    izinkan_hafalan_baru:
+      typeof d.izinkan_hafalan_baru === 'boolean' ? d.izinkan_hafalan_baru : null,
+    hafalan_baru_master_ids: toStringArray(d.hafalan_baru_master_ids),
   };
 }
 
@@ -1368,19 +1410,58 @@ export async function deleteSiswa(id: string, actor: AuthUser): Promise<void> {
 export async function saveSiswaMurojaahConfig(
   siswaId: string,
   namaSiswa: string,
-  payload: { masterIds: string[]; catatan: string },
+  payload: {
+    masterIds: string[];
+    catatan: string;
+    izinkanHafalanBaru?: boolean | null;
+    hafalanBaruMasterIds?: string[];
+  },
   actor: AuthUser
-): Promise<{ murojaah_master_ids: string[]; murojaah_catatan: string }> {
+): Promise<{
+  murojaah_master_ids: string[];
+  murojaah_catatan: string;
+  izinkan_hafalan_baru: boolean | null;
+  hafalan_baru_master_ids: string[];
+}> {
   const cleanIds = Array.from(
     new Set(payload.masterIds.map((id) => clip(id, 128)).filter(Boolean))
   ).slice(0, 100);
   const cleanCatatan = clip(payload.catatan, 300);
+  const allowBaru =
+    payload.izinkanHafalanBaru === undefined ? null : payload.izinkanHafalanBaru;
+  const cleanBaruIds = Array.from(
+    new Set((payload.hafalanBaruMasterIds || []).map((id) => clip(id, 128)).filter(Boolean))
+  ).slice(0, 100);
 
-  await sbUpdate('siswa', `id=eq.${encodeURIComponent(siswaId)}`, {
+  const updateBody: Record<string, unknown> = {
     murojaah_master_ids: cleanIds,
     murojaah_catatan: cleanCatatan,
     updated_at: nowIso(),
-  });
+  };
+  if (payload.izinkanHafalanBaru !== undefined) {
+    updateBody.izinkan_hafalan_baru = allowBaru;
+  }
+  if (payload.hafalanBaruMasterIds !== undefined) {
+    updateBody.hafalan_baru_master_ids = cleanBaruIds;
+  }
+
+  try {
+    await sbUpdate('siswa', `id=eq.${encodeURIComponent(siswaId)}`, updateBody);
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (
+      rawMsg.includes('izinkan_hafalan_baru') ||
+      rawMsg.includes('hafalan_baru_master_ids') ||
+      rawMsg.includes('murojaah_master_ids') ||
+      rawMsg.includes('murojaah_catatan') ||
+      rawMsg.includes('PGRST204')
+    ) {
+      throw new Error(
+        `Kolom pengaturan Murojaah / Hafalan Baru per siswa belum tersedia di tabel public.siswa Supabase. Jalankan perintah ALTER TABLE di SQL Editor Supabase terlebih dahulu.\nDetail: ${rawMsg}`
+      );
+    }
+    throw err;
+  }
   try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -1391,19 +1472,24 @@ export async function saveSiswaMurojaahConfig(
   } catch {
     // ignore storage errors
   }
+  const baruLabel =
+    allowBaru === null
+      ? 'ikuti kelas'
+      : allowBaru
+      ? `aktif (${cleanBaruIds.length > 0 ? `${cleanBaruIds.length} materi` : 'semua'})`
+      : 'nonaktif';
   await writeActivityLog({
     user: actor,
     aksi: 'ATUR_SURAT_MUROJAAH_SISWA',
     entitas: 'siswa',
     entitasId: siswaId,
-    detail:
-      cleanIds.length > 0
-        ? `Siswa ${namaSiswa}: membatasi ${cleanIds.length} surat/materi murojaah khusus`
-        : `Siswa ${namaSiswa}: mengikuti pengaturan surat murojaah kelas / semua surat`,
+    detail: `Siswa ${namaSiswa}: murojaah=${cleanIds.length > 0 ? `${cleanIds.length} materi` : 'ikuti kelas'}, hafalan baru=${baruLabel}`,
   });
   return {
     murojaah_master_ids: cleanIds,
     murojaah_catatan: cleanCatatan,
+    izinkan_hafalan_baru: allowBaru,
+    hafalan_baru_master_ids: cleanBaruIds,
   };
 }
 
@@ -1928,13 +2014,38 @@ function mapLaporanRow(d: Record<string, unknown>): LaporanRumahItem {
   };
 }
 
+export function clearPortalCaches(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('sikha_portal_')) keysToRemove.push(k);
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normNameKey(val?: string | null): string {
+  return (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normKelasKey(val?: string | null): string {
+  return (val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^kelas\s*/i, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
 export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRumahItem[]> {
   if (user.role === 'GURU') {
     if (!user.guru_id) return [];
     const authorizedSiswas = await fetchSiswaList(user);
     const authorizedIds = new Set(authorizedSiswas.map((s) => s.id));
     const authorizedKelasNames = new Set(
-      authorizedSiswas.map((s) => (s.nama_kelas || '').trim().toLowerCase()).filter(Boolean)
+      authorizedSiswas.map((s) => normKelasKey(s.nama_kelas)).filter(Boolean)
     );
     if (authorizedIds.size === 0 && authorizedKelasNames.size === 0) return [];
 
@@ -1947,7 +2058,7 @@ export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRuma
       if (
         item.siswa_id.startsWith('siswa_qr_') &&
         item.nama_kelas &&
-        authorizedKelasNames.has(item.nama_kelas.trim().toLowerCase())
+        authorizedKelasNames.has(normKelasKey(item.nama_kelas))
       ) {
         return true;
       }
@@ -1975,6 +2086,112 @@ export async function fetchLaporanRumahList(user: AuthUser): Promise<LaporanRuma
   const rows = rawRows.map(mapLaporanRow);
   rows.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
   return rows;
+}
+
+export interface SyncHafalanResult {
+  linkedCount: number;
+  failedCount: number;
+  totalSiswa: number;
+  totalKelas: number;
+  totalLaporan: number;
+  latestTanggal: string | null;
+}
+
+/**
+ * Clears cached portal data and links historical QR laporan_rumah rows
+ * (siswa_qr_*) or rows with missing metadata to official siswa records.
+ */
+export async function syncLaporanRumahWithSiswa(actor: AuthUser): Promise<SyncHafalanResult> {
+  clearPortalCaches();
+
+  const [siswas, kelases, laporans] = await Promise.all([
+    fetchSiswaList(actor),
+    fetchKelasList(actor),
+    fetchLaporanRumahList(actor),
+  ]);
+
+  const activeSiswas = siswas.filter((s) => s.aktif !== false);
+  const siswaById = new Map<string, SiswaItem>();
+  const byNameKelas = new Map<string, SiswaItem>();
+  const byNameUnique = new Map<string, SiswaItem | null>();
+
+  activeSiswas.forEach((s) => {
+    siswaById.set(s.id, s);
+    const nk = `${normNameKey(s.nama)}|${normKelasKey(s.nama_kelas)}`;
+    byNameKelas.set(nk, s);
+
+    const nm = normNameKey(s.nama);
+    if (nm) {
+      if (!byNameUnique.has(nm)) {
+        byNameUnique.set(nm, s);
+      } else {
+        // Ambiguous name across multiple classes
+        byNameUnique.set(nm, null);
+      }
+    }
+  });
+
+  let linkedCount = 0;
+  let failedCount = 0;
+
+  for (const lap of laporans) {
+    const existing = siswaById.get(lap.siswa_id);
+    const matched =
+      existing ||
+      byNameKelas.get(`${normNameKey(lap.nama_siswa)}|${normKelasKey(lap.nama_kelas)}`) ||
+      byNameUnique.get(normNameKey(lap.nama_siswa)) ||
+      null;
+
+    if (!matched) continue;
+
+    const needsLink =
+      lap.siswa_id !== matched.id ||
+      (!lap.nama_kelas && Boolean(matched.nama_kelas)) ||
+      (!lap.nis && Boolean(matched.nis)) ||
+      (!lap.guru_tahfidz_id && Boolean(matched.guru_tahfidz_id)) ||
+      (!lap.nama_guru_tahfidz && Boolean(matched.nama_guru_tahfidz));
+
+    if (!needsLink) continue;
+
+    try {
+      await sbUpdate('laporan_rumah', `id=eq.${encodeURIComponent(lap.id)}`, {
+        siswa_id: matched.id,
+        nis: matched.nis || lap.nis || '',
+        nama_siswa: matched.nama,
+        nama_kelas: matched.nama_kelas || lap.nama_kelas || '',
+        guru_tahfidz_id: matched.guru_tahfidz_id ?? lap.guru_tahfidz_id ?? null,
+        nama_guru_tahfidz: matched.nama_guru_tahfidz ?? lap.nama_guru_tahfidz ?? '',
+        updated_at: nowIso(),
+      });
+      linkedCount += 1;
+    } catch {
+      failedCount += 1;
+    }
+  }
+
+  let latestTanggal: string | null = null;
+  laporans.forEach((l) => {
+    if (l.tanggal && (!latestTanggal || l.tanggal > latestTanggal)) {
+      latestTanggal = l.tanggal;
+    }
+  });
+
+  await writeActivityLog({
+    user: actor,
+    aksi: 'SINKRON_DATA_MUROJAAH',
+    entitas: 'laporan_rumah',
+    entitasId: 'sync',
+    detail: `Sinkronisasi data: ${linkedCount} laporan ditautkan ke data siswa resmi (${failedCount} gagal).`,
+  }).catch(() => {});
+
+  return {
+    linkedCount,
+    failedCount,
+    totalSiswa: activeSiswas.length,
+    totalKelas: kelases.length,
+    totalLaporan: laporans.length,
+    latestTanggal,
+  };
 }
 
 export async function fetchSiswaByKelasForPortal(kelasId: string): Promise<SiswaItem[]> {

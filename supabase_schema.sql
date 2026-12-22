@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS public.kelas (
   tahun_pelajaran TEXT NOT NULL DEFAULT '2026/2027',
   murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   murojaah_catatan TEXT NOT NULL DEFAULT '',
+  izinkan_hafalan_baru BOOLEAN NOT NULL DEFAULT false,
+  hafalan_baru_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -82,6 +84,8 @@ CREATE TABLE IF NOT EXISTS public.siswa (
   aktif BOOLEAN NOT NULL DEFAULT true,
   murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   murojaah_catatan TEXT NOT NULL DEFAULT '',
+  izinkan_hafalan_baru BOOLEAN NULL,
+  hafalan_baru_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -308,10 +312,23 @@ CREATE POLICY "audio_rekaman_public_delete"
   ON storage.objects FOR DELETE
   USING (bucket_id = 'audio-rekaman');
 
--- Migrasi aman jika tabel siswa sudah dibuat sebelumnya:
+-- Migrasi aman jika tabel kelas/siswa sudah dibuat sebelumnya:
+ALTER TABLE public.kelas
+  ADD COLUMN IF NOT EXISTS murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.kelas
+  ADD COLUMN IF NOT EXISTS murojaah_catatan TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.kelas
+  ADD COLUMN IF NOT EXISTS izinkan_hafalan_baru BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.kelas
+  ADD COLUMN IF NOT EXISTS hafalan_baru_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+
 ALTER TABLE public.siswa
   ADD COLUMN IF NOT EXISTS murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.siswa
   ADD COLUMN IF NOT EXISTS murojaah_catatan TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.siswa
+  ADD COLUMN IF NOT EXISTS izinkan_hafalan_baru BOOLEAN NULL;
+ALTER TABLE public.siswa
+  ADD COLUMN IF NOT EXISTS hafalan_baru_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- Selesai! Seluruh tabel SIKHA MI, RLS policy, dan bucket audio-rekaman siap dipakai.

@@ -15,9 +15,15 @@ import type { AuthStatus, AuthUser, KelasItem, MasterHafalanItem } from '../type
 
 interface StudentPortalLinkCardProps {
   user?: AuthUser;
+  refreshKey?: number;
+  onConfigChanged?: () => void;
 }
 
-export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ user }) => {
+export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({
+  user,
+  refreshKey = 0,
+  onConfigChanged,
+}) => {
   const [copied, setCopied] = useState(false);
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -50,7 +56,7 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
         }
       })
       .catch(() => {});
-  }, [user]);
+  }, [user, refreshKey]);
 
   const selectedKelasObj = kelases.find((k) => k.id === selectedKelasId) || null;
   const portalUrl = getClassPortalUrl(selectedKelasObj);
@@ -185,12 +191,27 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
             {selectedKelasObj && (
               <div className="rounded-lg border border-emerald-200/80 bg-white/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-950">
                     <ListChecks className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span>
                       {selectedMasterIds.length > 0
-                        ? `Pilihan Surat Setoran (${selectedMasterIds.length} materi dipilih)`
-                        : 'Pilihan Surat Setoran: Semua Surat & Jilid'}
+                        ? `Pilihan Surat Murojaah (${selectedMasterIds.length} materi dipilih)`
+                        : 'Pilihan Surat Murojaah: Semua Surat & Jilid'}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                        selectedKelasObj.izinkan_hafalan_baru
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {selectedKelasObj.izinkan_hafalan_baru
+                        ? `Hafalan Baru: Aktif${
+                            (selectedKelasObj.hafalan_baru_master_ids?.length || 0) > 0
+                              ? ` (${selectedKelasObj.hafalan_baru_master_ids?.length} materi)`
+                              : ''
+                          }`
+                        : 'Hafalan Baru: Off'}
                     </span>
                   </div>
                   {selectedMasterIds.length > 0 ? (
@@ -314,18 +335,33 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({ us
           user={user}
           masters={masters}
           onClose={() => setShowConfigModal(false)}
-          onSaved={({ kelasId, murojaah_master_ids, murojaah_catatan }) => {
+          onSaved={({
+            kelasId,
+            murojaah_master_ids,
+            murojaah_catatan,
+            izinkan_hafalan_baru,
+            hafalan_baru_master_ids,
+          }) => {
             setKelases((prev) =>
               prev.map((k) =>
-                k.id === kelasId ? { ...k, murojaah_master_ids, murojaah_catatan } : k
+                k.id === kelasId
+                  ? {
+                      ...k,
+                      murojaah_master_ids,
+                      murojaah_catatan,
+                      izinkan_hafalan_baru,
+                      hafalan_baru_master_ids,
+                    }
+                  : k
               )
             );
             setConfigNotice(
-              murojaah_master_ids.length > 0
-                ? `Pengaturan surat Kelas ${selectedKelasObj.nama_kelas} disimpan (${murojaah_master_ids.length} materi dipilih).`
-                : `Pengaturan surat Kelas ${selectedKelasObj.nama_kelas} direset (semua surat ditampilkan).`
+              `Pengaturan Link Kelas ${selectedKelasObj.nama_kelas} disimpan (Murojaah: ${
+                murojaah_master_ids.length > 0 ? `${murojaah_master_ids.length} materi` : 'Semua'
+              }, Hafalan Baru: ${izinkan_hafalan_baru ? 'Aktif' : 'Nonaktif'}).`
             );
-            setTimeout(() => setConfigNotice(''), 4000);
+            onConfigChanged?.();
+            setTimeout(() => setConfigNotice(''), 4500);
           }}
         />
       )}

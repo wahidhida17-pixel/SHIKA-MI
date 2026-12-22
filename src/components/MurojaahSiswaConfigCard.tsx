@@ -11,11 +11,17 @@ import { MurojaahSiswaConfigModal } from './MurojaahSiswaConfigModal';
 
 interface MurojaahSiswaConfigCardProps {
   user: AuthUser;
+  refreshKey?: number;
+  onConfigChanged?: () => void;
 }
 
 type StatusFilter = 'ALL' | 'CUSTOM' | 'DEFAULT';
 
-export const MurojaahSiswaConfigCard: React.FC<MurojaahSiswaConfigCardProps> = ({ user }) => {
+export const MurojaahSiswaConfigCard: React.FC<MurojaahSiswaConfigCardProps> = ({
+  user,
+  refreshKey = 0,
+  onConfigChanged,
+}) => {
   const [expanded, setExpanded] = useState(true);
   const [siswas, setSiswas] = useState<SiswaItem[]>([]);
   const [kelases, setKelases] = useState<KelasItem[]>([]);
@@ -55,7 +61,7 @@ export const MurojaahSiswaConfigCard: React.FC<MurojaahSiswaConfigCardProps> = (
     return () => {
       cancelled = true;
     };
-  }, [user.uid, user.role, user.guru_id, user.siswa_id]);
+  }, [user.uid, user.role, user.guru_id, user.siswa_id, refreshKey]);
 
   const masterTitleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -268,6 +274,17 @@ export const MurojaahSiswaConfigCard: React.FC<MurojaahSiswaConfigCardProps> = (
                               NIS {s.nis}
                             </span>
                           )}
+                          {(s.izinkan_hafalan_baru !== null && s.izinkan_hafalan_baru !== undefined) && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                                s.izinkan_hafalan_baru
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {s.izinkan_hafalan_baru ? 'Hafalan Baru: Diizinkan' : 'Hafalan Baru: Off'}
+                            </span>
+                          )}
                         </div>
 
                         {customIds.length > 0 ? (
@@ -339,15 +356,26 @@ export const MurojaahSiswaConfigCard: React.FC<MurojaahSiswaConfigCardProps> = (
                       ...row,
                       murojaah_master_ids: updated.murojaah_master_ids,
                       murojaah_catatan: updated.murojaah_catatan,
+                      izinkan_hafalan_baru: updated.izinkan_hafalan_baru,
+                      hafalan_baru_master_ids: updated.hafalan_baru_master_ids,
                     }
                   : row
               )
             );
+            const baruText =
+              updated.izinkan_hafalan_baru === null
+                ? 'Hafalan Baru ikut kelas'
+                : updated.izinkan_hafalan_baru
+                ? 'Hafalan Baru aktif'
+                : 'Hafalan Baru off';
             setNotice(
-              updated.murojaah_master_ids.length > 0
-                ? `Pengaturan murojaah khusus untuk ${editingSiswa.nama} berhasil disimpan (${updated.murojaah_master_ids.length} materi).`
-                : `Pengaturan murojaah ${editingSiswa.nama} direset agar mengikuti pengaturan kelas.`
+              `Pengaturan ${editingSiswa.nama} disimpan (Murojaah: ${
+                updated.murojaah_master_ids.length > 0
+                  ? `${updated.murojaah_master_ids.length} materi`
+                  : 'ikut kelas'
+              }, ${baruText}).`
             );
+            onConfigChanged?.();
           }}
         />
       )}

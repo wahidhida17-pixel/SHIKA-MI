@@ -73,6 +73,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   const [namaSiswaInput, setNamaSiswaInput] = useState('');
   const [kelasIdInput, setKelasIdInput] = useState('');
+  const [jenisKegiatan, setJenisKegiatan] = useState<'Murojaah' | 'Hafalan Baru'>('Murojaah');
   const [selectedCategory, setSelectedCategory] = useState<HafalanCategory>("Hafalan Al-Qur'an");
   const [masterId, setMasterId] = useState('');
   const [ayatAwal, setAyatAwal] = useState('1');
@@ -90,8 +91,10 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   const loadKelasSiswaCached = async (kelasId: string): Promise<SiswaItem[]> => {
     const cacheKey = `sikha_portal_siswa_${kelasId}`;
-    const cached = readPortalCache<SiswaItem[]>(cacheKey, PORTAL_KELAS_CACHE_TTL_MS);
-    if (cached && cached.length > 0) return cached;
+    if (!isModal) {
+      const cached = readPortalCache<SiswaItem[]>(cacheKey, PORTAL_KELAS_CACHE_TTL_MS);
+      if (cached && cached.length > 0) return cached;
+    }
     const fresh = await fetchSiswaByKelasForPortal(kelasId);
     writePortalCache(cacheKey, fresh);
     return fresh;
@@ -104,7 +107,9 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
         const cachedKelas = isModal
           ? null
           : readPortalCache<KelasItem[]>('sikha_portal_kelas', PORTAL_KELAS_CACHE_TTL_MS);
-        const cachedMasters = readPortalCache<MasterHafalanItem[]>('sikha_portal_masters');
+        const cachedMasters = isModal
+          ? null
+          : readPortalCache<MasterHafalanItem[]>('sikha_portal_masters');
 
         const [kData, mData] = await Promise.all([
           cachedKelas ? Promise.resolve(cachedKelas) : fetchKelasList(isModal ? user : undefined),
@@ -183,13 +188,31 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
         (s) => s.nama.trim().toLowerCase() === namaSiswaInput.trim().toLowerCase()
       )
     : undefined;
-  const studentAssignedIds = selectedSiswaObj?.murojaah_master_ids || [];
-  const classAssignedIds = selectedKelasObj?.murojaah_master_ids || [];
+  const allowHafalanBaru =
+    selectedSiswaObj &&
+    typeof selectedSiswaObj.izinkan_hafalan_baru === 'boolean'
+      ? selectedSiswaObj.izinkan_hafalan_baru
+      : Boolean(selectedKelasObj?.izinkan_hafalan_baru);
+
+  // If Hafalan Baru gets disabled when changing class/student, force back to Murojaah
+  useEffect(() => {
+    if (!allowHafalanBaru && jenisKegiatan === 'Hafalan Baru') {
+      setJenisKegiatan('Murojaah');
+    }
+  }, [allowHafalanBaru, jenisKegiatan]);
+
+  const studentAssignedIds =
+    jenisKegiatan === 'Hafalan Baru'
+      ? selectedSiswaObj?.hafalan_baru_master_ids || []
+      : selectedSiswaObj?.murojaah_master_ids || [];
+  const classAssignedIds =
+    jenisKegiatan === 'Hafalan Baru'
+      ? selectedKelasObj?.hafalan_baru_master_ids || []
+      : selectedKelasObj?.murojaah_master_ids || [];
   const isUsingStudentConfig = studentAssignedIds.length > 0;
   const assignedMasterIds = isUsingStudentConfig ? studentAssignedIds : classAssignedIds;
-  const activeCatatan = isUsingStudentConfig
-    ? selectedSiswaObj?.murojaah_catatan || selectedKelasObj?.murojaah_catatan || ''
-    : selectedSiswaObj?.murojaah_catatan || selectedKelasObj?.murojaah_catatan || '';
+  const activeCatatan =
+    selectedSiswaObj?.murojaah_catatan || selectedKelasObj?.murojaah_catatan || '';
 
   const availableMasters =
     assignedMasterIds.length > 0
@@ -200,7 +223,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   const hasFashohatiCategory = effectiveMasters.some((m) => m.kategori === 'Fashohati / Jilid Dasar');
   const filteredMasters = effectiveMasters.filter((m) => m.kategori === selectedCategory);
 
-  // Keep selected category and masterId synchronized with the active student/class surahs
+  // Keep selected category and masterId synchronized with the active student/class surahs & mode
   useEffect(() => {
     if (effectiveMasters.length === 0) return;
     const activeInCat = effectiveMasters.filter((m) => m.kategori === selectedCategory);
@@ -218,7 +241,14 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       setAyatAwal('1');
       setAyatAkhir(String(first.jumlah_ayat));
     }
-  }, [kelasIdInput, selectedSiswaObj?.id, effectiveMasters.length, assignedMasterIds.join(','), selectedCategory]);
+  }, [
+    kelasIdInput,
+    selectedSiswaObj?.id,
+    jenisKegiatan,
+    effectiveMasters.length,
+    assignedMasterIds.join(','),
+    selectedCategory,
+  ]);
 
   const handleCategoryChange = (cat: HafalanCategory) => {
     setSelectedCategory(cat);
@@ -260,7 +290,11 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
     setSubmitting(true);
     setPendingAudioRetry(null);
-    setSubmitStatus('Menyimpan laporan murojaah...');
+    setSubmitStatus(
+      jenisKegiatan === 'Hafalan Baru'
+        ? 'Menyimpan laporan hafalan baru...'
+        : 'Menyimpan laporan murojaah...'
+    );
     try {
       let targetSiswa = siswas.find(
         (s) =>
@@ -308,14 +342,14 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
           {
             siswa: targetSiswa,
             master,
-            jenis_kegiatan: 'Murojaah',
+            jenis_kegiatan: jenisKegiatan,
             tanggal: todayStr,
             ayat_awal: Number(ayatAwal),
             ayat_akhir: Number(ayatAkhir),
             durasi_menit: Number(durasiMenit),
             catatan_siswa: catatanSiswa
-              ? `[Murojaah Mandiri QR] ${catatanSiswa}`
-              : '[Murojaah Mandiri QR Link]',
+              ? `[${jenisKegiatan} Mandiri QR] ${catatanSiswa}`
+              : `[${jenisKegiatan} Mandiri QR Link]`,
             status_aktivitas: 'Sudah dilaporkan',
           },
           systemActor
@@ -388,7 +422,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       }
 
       setSuccessMsg(
-        `Alhamdulillah, laporan murojaah ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
+        `Alhamdulillah, laporan ${jenisKegiatan === 'Hafalan Baru' ? 'hafalan baru' : 'murojaah'} ${cleanNama} (Kelas ${selectedKelasObj.nama_kelas}) berhasil dikirim dan otomatis tersimpan ke akun guru & admin.`
       );
       setNamaSiswaInput('');
       setCatatanSiswa('');
@@ -627,13 +661,47 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
               </div>
 
               <div className="space-y-4">
+                {allowHafalanBaru && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Jenis Setoran dari Rumah
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { val: 'Murojaah', label: 'Murojaah (Mengulang)' },
+                          { val: 'Hafalan Baru', label: 'Hafalan Baru dari Rumah' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = jenisKegiatan === opt.val;
+                        return (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            onClick={() => setJenisKegiatan(opt.val)}
+                            className={`rounded-lg border px-3 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                              active
+                                ? opt.val === 'Hafalan Baru'
+                                  ? 'border-amber-600 bg-amber-50 text-amber-950'
+                                  : 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {(assignedMasterIds.length > 0 || activeCatatan) && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-amber-950">
                         {isUsingStudentConfig && selectedSiswaObj
-                          ? `Tugas Murojaah Khusus — ${selectedSiswaObj.nama}`
-                          : `Materi Setoran Kelas ${selectedKelasObj?.nama_kelas}`}
+                          ? `Tugas ${jenisKegiatan} Khusus — ${selectedSiswaObj.nama}`
+                          : `Materi ${jenisKegiatan} Kelas ${selectedKelasObj?.nama_kelas}`}
                       </span>
                       {assignedMasterIds.length > 0 && (
                         <span className="rounded-md bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-950">
@@ -781,7 +849,11 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-6 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 cursor-pointer shadow-sm"
                 >
                   <Send className="w-4 h-4" />
-                  {submitting ? submitStatus || 'Mengirim Murojaah...' : 'Kirim Laporan Murojaah'}
+                  {submitting
+                    ? submitStatus || 'Mengirim Laporan...'
+                    : jenisKegiatan === 'Hafalan Baru'
+                    ? 'Kirim Laporan Hafalan Baru'
+                    : 'Kirim Laporan Murojaah'}
                 </button>
               </div>
             </form>

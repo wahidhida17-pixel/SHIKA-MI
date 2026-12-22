@@ -532,16 +532,30 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
           user={user}
           masters={masters}
           onClose={() => setShowMateriModal(false)}
-          onSaved={({ kelasId, murojaah_master_ids, murojaah_catatan }) => {
+          onSaved={({
+            kelasId,
+            murojaah_master_ids,
+            murojaah_catatan,
+            izinkan_hafalan_baru,
+            hafalan_baru_master_ids,
+          }) => {
             setKelases((prev) =>
               prev.map((k) =>
-                k.id === kelasId ? { ...k, murojaah_master_ids, murojaah_catatan } : k
+                k.id === kelasId
+                  ? {
+                      ...k,
+                      murojaah_master_ids,
+                      murojaah_catatan,
+                      izinkan_hafalan_baru,
+                      hafalan_baru_master_ids,
+                    }
+                  : k
               )
             );
             setNotice(
-              murojaah_master_ids.length > 0
-                ? `Pilihan surat murojaah Kelas ${selectedKelasObj.nama_kelas} berhasil disimpan (${murojaah_master_ids.length} materi). Link & QR kelas otomatis terbarui.`
-                : `Pilihan surat murojaah Kelas ${selectedKelasObj.nama_kelas} direset (semua surat & jilid ditampilkan).`
+              `Pengaturan Link Kelas ${selectedKelasObj.nama_kelas} disimpan (Murojaah: ${
+                murojaah_master_ids.length > 0 ? `${murojaah_master_ids.length} materi` : 'semua'
+              }, Hafalan Baru: ${izinkan_hafalan_baru ? 'Aktif' : 'Nonaktif'}).`
             );
           }}
         />

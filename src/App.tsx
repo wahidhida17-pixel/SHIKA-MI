@@ -337,7 +337,7 @@ export default function App() {
           <SetoranSekolahView user={user} />
         )}
         {activeTab === 'rumah' && (user.role === 'SISWA' || user.role === 'GURU' || user.role === 'ADMIN') && (
-          <HafalanRumahView user={user} />
+          <HafalanRumahView user={user} pengaturan={pengaturan} />
         )}
         {activeTab === 'evaluasi' && (user.role === 'GURU' || user.role === 'ADMIN') && (
           <EvaluasiGuruView user={user} />

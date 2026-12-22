@@ -18,10 +18,14 @@ interface MurojaahSiswaConfigModalProps {
     siswaId: string;
     murojaah_master_ids: string[];
     murojaah_catatan: string;
+    izinkan_hafalan_baru: boolean | null;
+    hafalan_baru_master_ids: string[];
   }) => void;
 }
 
 type FilterTab = 'ALL' | HafalanCategory;
+type ConfigSection = 'murojaah' | 'hafalan_baru';
+type BaruOverride = 'inherit' | 'allow' | 'deny';
 
 export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> = ({
   siswa,
@@ -33,8 +37,18 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
 }) => {
   const [masters, setMasters] = useState<MasterHafalanItem[]>(externalMasters || []);
   const [loading, setLoading] = useState(!externalMasters || externalMasters.length === 0);
+  const toOverride = (val?: boolean | null): BaruOverride =>
+    val === true ? 'allow' : val === false ? 'deny' : 'inherit';
+
+  const [configSection, setConfigSection] = useState<ConfigSection>('murojaah');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(siswa.murojaah_master_ids || [])
+  );
+  const [baruOverride, setBaruOverride] = useState<BaruOverride>(() =>
+    toOverride(siswa.izinkan_hafalan_baru)
+  );
+  const [selectedBaruIds, setSelectedBaruIds] = useState<Set<string>>(
+    () => new Set(siswa.hafalan_baru_master_ids || [])
   );
   const [catatan, setCatatan] = useState(siswa.murojaah_catatan || '');
   const [search, setSearch] = useState('');
@@ -44,8 +58,16 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
 
   useEffect(() => {
     setSelectedIds(new Set(siswa.murojaah_master_ids || []));
+    setBaruOverride(toOverride(siswa.izinkan_hafalan_baru));
+    setSelectedBaruIds(new Set(siswa.hafalan_baru_master_ids || []));
     setCatatan(siswa.murojaah_catatan || '');
-  }, [siswa.id, siswa.murojaah_master_ids, siswa.murojaah_catatan]);
+  }, [
+    siswa.id,
+    siswa.murojaah_master_ids,
+    siswa.murojaah_catatan,
+    siswa.izinkan_hafalan_baru,
+    siswa.hafalan_baru_master_ids,
+  ]);
 
   useEffect(() => {
     if (externalMasters && externalMasters.length > 0) {
@@ -70,8 +92,13 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
     };
   }, [externalMasters]);
 
-  const classMasterIds = kelasObj?.murojaah_master_ids || [];
+  const classMasterIds =
+    configSection === 'murojaah'
+      ? kelasObj?.murojaah_master_ids || []
+      : kelasObj?.hafalan_baru_master_ids || [];
   const effectiveTingkat = siswa.tingkat ?? kelasObj?.tingkat ?? null;
+  const activeSet = configSection === 'murojaah' ? selectedIds : selectedBaruIds;
+  const setActiveSet = configSection === 'murojaah' ? setSelectedIds : setSelectedBaruIds;
 
   const filteredMasters = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -87,7 +114,7 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
   }, [masters, filterTab, search]);
 
   const toggleItem = (id: string) => {
-    setSelectedIds((prev) => {
+    setActiveSet((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -96,7 +123,7 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
   };
 
   const handleSelectAllFiltered = () => {
-    setSelectedIds((prev) => {
+    setActiveSet((prev) => {
       const next = new Set(prev);
       filteredMasters.forEach((m) => next.add(m.id));
       return next;
@@ -105,8 +132,8 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
 
   const handleCopyFromClass = () => {
     if (classMasterIds.length === 0) return;
-    setSelectedIds(new Set(classMasterIds));
-    if (!catatan && kelasObj?.murojaah_catatan) {
+    setActiveSet(new Set(classMasterIds));
+    if (configSection === 'murojaah' && !catatan && kelasObj?.murojaah_catatan) {
       setCatatan(kelasObj.murojaah_catatan);
     }
   };
@@ -119,11 +146,11 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
       return t === gradeStr || t.split(/[,\s-]+/).includes(gradeStr);
     });
     if (matching.length === 0) return;
-    setSelectedIds(new Set(matching.map((m) => m.id)));
+    setActiveSet(new Set(matching.map((m) => m.id)));
   };
 
   const handleClearAll = () => {
-    setSelectedIds(new Set());
+    setActiveSet(new Set());
   };
 
   const handleSave = async () => {
@@ -131,35 +158,38 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
     setError('');
     try {
       const orderedIds = masters.filter((m) => selectedIds.has(m.id)).map((m) => m.id);
+      const orderedBaruIds = masters.filter((m) => selectedBaruIds.has(m.id)).map((m) => m.id);
+      const allowBaruVal: boolean | null =
+        baruOverride === 'allow' ? true : baruOverride === 'deny' ? false : null;
       const result = await saveSiswaMurojaahConfig(
         siswa.id,
         siswa.nama,
-        { masterIds: orderedIds, catatan },
+        {
+          masterIds: orderedIds,
+          catatan,
+          izinkanHafalanBaru: allowBaruVal,
+          hafalanBaruMasterIds: orderedBaruIds,
+        },
         user
       );
       onSaved({
         siswaId: siswa.id,
         murojaah_master_ids: result.murojaah_master_ids,
         murojaah_catatan: result.murojaah_catatan,
+        izinkan_hafalan_baru: result.izinkan_hafalan_baru,
+        hafalan_baru_master_ids: result.hafalan_baru_master_ids,
       });
       onClose();
     } catch (err) {
-      const msg = formatAppError(err, 'Gagal menyimpan pengaturan surat murojaah siswa.');
-      if (msg.toLowerCase().includes('murojaah_master_ids') || msg.toLowerCase().includes('murojaah_catatan')) {
-        setError(
-          `${msg}\n\nJalankan perintah ALTER TABLE tambahan pada file supabase_schema.sql di SQL Editor Supabase agar kolom pengaturan per siswa tersedia.`
-        );
-      } else {
-        setError(msg);
-      }
+      setError(formatAppError(err, 'Gagal menyimpan pengaturan surat murojaah siswa.'));
     } finally {
       setSaving(false);
     }
   };
 
   const selectedList = useMemo(
-    () => masters.filter((m) => selectedIds.has(m.id)),
-    [masters, selectedIds]
+    () => masters.filter((m) => activeSet.has(m.id)),
+    [masters, activeSet]
   );
 
   return (
@@ -198,19 +228,99 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
             </div>
           )}
 
+          {/* Section Switcher */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setConfigSection('murojaah')}
+              className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                configSection === 'murojaah'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Surat Murojaah ({selectedIds.size > 0 ? selectedIds.size : 'Ikut Kelas'})
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigSection('hafalan_baru')}
+              className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                configSection === 'hafalan_baru'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Hafalan Baru (
+              {baruOverride === 'allow'
+                ? 'Izinkan'
+                : baruOverride === 'deny'
+                ? 'Nonaktif'
+                : kelasObj?.izinkan_hafalan_baru
+                ? 'Kelas: Aktif'
+                : 'Kelas: Off'}
+              )
+            </button>
+          </div>
+
+          {/* Hafalan Baru per-student override */}
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-3 space-y-2">
+            <p className="text-xs font-bold text-amber-950">
+              Izin Laporan Hafalan Baru dari Rumah untuk {siswa.nama}
+            </p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  {
+                    id: 'inherit',
+                    label: `Ikuti Kelas (${kelasObj?.izinkan_hafalan_baru ? 'Aktif' : 'Off'})`,
+                  },
+                  { id: 'allow', label: 'Izinkan Khusus' },
+                  { id: 'deny', label: 'Nonaktifkan' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setBaruOverride(opt.id)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    baruOverride === opt.id
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-amber-200 bg-white text-amber-950 hover:bg-amber-100/60'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Info box */}
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 leading-relaxed">
-            {selectedIds.size === 0 ? (
+            {configSection === 'murojaah' ? (
+              selectedIds.size === 0 ? (
+                <span>
+                  Surat <strong>Murojaah</strong> saat ini <strong>mengikuti pengaturan kelas</strong>
+                  {classMasterIds.length > 0
+                    ? ` (Kelas ${siswa.nama_kelas || '-'} memiliki ${classMasterIds.length} materi terpilih).`
+                    : ' — semua surat Juz 30 & Jilid Fashohati akan muncul.'}{' '}
+                  Centang surat di bawah untuk tugas khusus.
+                </span>
+              ) : (
+                <span>
+                  <strong>{selectedIds.size} materi Murojaah khusus</strong> dipilih untuk <strong>{siswa.nama}</strong>.
+                </span>
+              )
+            ) : selectedBaruIds.size === 0 ? (
               <span>
-                Saat ini <strong>mengikuti pengaturan kelas</strong>
+                Surat <strong>Hafalan Baru</strong> saat ini mengikuti pengaturan kelas
                 {classMasterIds.length > 0
-                  ? ` (Kelas ${siswa.nama_kelas || '-'} memiliki ${classMasterIds.length} surat/materi terpilih).`
-                  : ' — semua surat Juz 30 & Jilid Fashohati akan muncul.'}{' '}
-                Centang surat di bawah jika ingin memberi tugas murojaah khusus untuk <strong>{siswa.nama}</strong>.
+                  ? ` (${classMasterIds.length} materi terpilih).`
+                  : ' (semua surat & jilid).'}{' '}
+                Centang surat di bawah untuk membatasi target hafalan baru siswa ini.
               </span>
             ) : (
               <span>
-                <strong>{selectedIds.size} materi khusus dipilih</strong> untuk <strong>{siswa.nama}</strong>. Pengaturan ini memprioritaskan daftar khusus siswa menggantikan daftar kelas saat siswa memilih namanya di Link Murojaah.
+                <strong>{selectedBaruIds.size} materi Hafalan Baru khusus</strong> dipilih untuk <strong>{siswa.nama}</strong>.
               </span>
             )}
           </div>
@@ -300,7 +410,7 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
               {filteredMasters.map((m) => {
-                const checked = selectedIds.has(m.id);
+                const checked = activeSet.has(m.id);
                 const isQuran = m.kategori === "Hafalan Al-Qur'an";
                 return (
                   <button
@@ -348,7 +458,7 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
           {selectedList.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold text-slate-700">
-                Ringkasan Surat Khusus {siswa.nama} ({selectedList.length}):
+                Ringkasan {configSection === 'murojaah' ? 'Murojaah' : 'Hafalan Baru'} {siswa.nama} ({selectedList.length}):
               </p>
               <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
                 {selectedList.map((m) => (
@@ -386,9 +496,12 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
         {/* Footer */}
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
           <span className="text-xs font-medium text-slate-600">
-            {selectedIds.size > 0
-              ? `${selectedIds.size} surat/materi khusus dipilih`
-              : 'Mengikuti pengaturan kelas / semua surat'}
+            Murojaah: {selectedIds.size > 0 ? `${selectedIds.size} materi` : 'Ikut Kelas'} · Baru:{' '}
+            {baruOverride === 'allow'
+              ? `Aktif (${selectedBaruIds.size > 0 ? `${selectedBaruIds.size} materi` : 'Semua'})`
+              : baruOverride === 'deny'
+              ? 'Nonaktif'
+              : 'Ikut Kelas'}
           </span>
           <div className="flex items-center justify-end gap-2">
             <button

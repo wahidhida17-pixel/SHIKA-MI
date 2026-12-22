@@ -1016,3 +1016,213 @@ export async function exportRaportPdf(options: ExportRaportPdfOptions): Promise<
   );
   doc.save(fileName);
 }
+
+export interface BelumKirimRow {
+  nama: string;
+  nis: string;
+  nama_kelas: string;
+  nama_guru_tahfidz: string;
+  nama_wali: string;
+  no_hp_wali: string;
+  catatan?: string;
+}
+
+export interface BelumKirimExportOptions {
+  pengaturan: Record<string, string>;
+  judulPeriode: string;
+  rentangLabel: string;
+  filterKelasLabel: string;
+  filterAktivitasLabel: string;
+  totalSiswa: number;
+  sudahKirim: number;
+  belumKirim: number;
+  rows: BelumKirimRow[];
+  namaPenandatangan?: string;
+  fileName?: string;
+}
+
+export async function exportBelumKirimPdf(options: BelumKirimExportOptions): Promise<void> {
+  const {
+    pengaturan,
+    judulPeriode,
+    rentangLabel,
+    filterKelasLabel,
+    filterAktivitasLabel,
+    totalSiswa,
+    sudahKirim,
+    belumKirim,
+    rows,
+    namaPenandatangan,
+  } = options;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentW = pageW - marginX * 2;
+  const centerX = pageW / 2;
+
+  const [logoKiri, logoKanan, ttdKepala] = await Promise.all([
+    loadImageAsset(pengaturan.kop_logo_kiri_url || pengaturan.logo_url || ''),
+    loadImageAsset(pengaturan.kop_logo_kanan_url || ''),
+    loadImageAsset(pengaturan.ttd_kepala_url || ''),
+  ]);
+
+  let y = drawKopSuratPdf(doc, pengaturan, logoKiri, logoKanan, marginX, 10) + 6;
+
+  // Document Title
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(6, 78, 59);
+  doc.text('LAPORAN SISWA BELUM MENGIRIMKAN HAFALAN RUMAH / MUROJAAH', centerX, y, { align: 'center' });
+  y += 5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`${judulPeriode} · ${rentangLabel}`, centerX, y, { align: 'center' });
+  y += 4.5;
+  doc.setFontSize(8.5);
+  doc.text(`Kelas: ${filterKelasLabel}  |  Jenis Kegiatan: ${filterAktivitasLabel}`, centerX, y, {
+    align: 'center',
+  });
+  y += 6;
+
+  // KPI Strip
+  const boxGap = 3;
+  const boxW = (contentW - boxGap * 3) / 4;
+  const persen = totalSiswa > 0 ? Math.round((sudahKirim / totalSiswa) * 100) : 0;
+  const kpis = [
+    { label: 'TOTAL SISWA', val: String(totalSiswa), color: [15, 23, 42] as [number, number, number], bg: [248, 250, 252] as [number, number, number] },
+    { label: 'SUDAH MENGIRIM', val: String(sudahKirim), color: [6, 95, 70] as [number, number, number], bg: [236, 253, 245] as [number, number, number] },
+    { label: 'BELUM MENGIRIM', val: String(belumKirim), color: [185, 28, 28] as [number, number, number], bg: [254, 242, 242] as [number, number, number] },
+    { label: 'PARTISIPASI', val: `${persen}%`, color: [146, 64, 14] as [number, number, number], bg: [255, 251, 235] as [number, number, number] },
+  ];
+
+  kpis.forEach((k, idx) => {
+    const bx = marginX + idx * (boxW + boxGap);
+    doc.setFillColor(k.bg[0], k.bg[1], k.bg[2]);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(bx, y, boxW, 13, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.label, bx + boxW / 2, y + 4.3, { align: 'center' });
+    doc.setFontSize(11);
+    doc.setTextColor(k.color[0], k.color[1], k.color[2]);
+    doc.text(k.val, bx + boxW / 2, y + 10.2, { align: 'center' });
+  });
+  y += 17;
+
+  // Table
+  const tableBody =
+    rows.length === 0
+      ? [['-', 'Alhamdulillah, seluruh siswa telah mengirimkan laporan pada periode ini.', '-', '-', '-', '-', '']]
+      : rows.map((r, i) => [
+          String(i + 1),
+          r.nama,
+          r.nis || '-',
+          r.nama_kelas || '-',
+          r.nama_guru_tahfidz || '-',
+          r.nama_wali ? `${r.nama_wali}${r.no_hp_wali ? `\n(${r.no_hp_wali})` : ''}` : r.no_hp_wali || '-',
+          r.catatan || 'Belum mengirim',
+        ]);
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: marginX, right: marginX },
+    head: [['No', 'Nama Siswa', 'NIS', 'Kelas', 'Guru Tahfidz', 'Wali Murid / HP', 'Keterangan']],
+    body: tableBody,
+    theme: 'grid',
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.3,
+      lineColor: [203, 213, 225],
+      lineWidth: 0.2,
+      textColor: [15, 23, 42],
+      valign: 'middle',
+    },
+    headStyles: {
+      fillColor: [6, 78, 59],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      halign: 'center',
+      fontSize: 8,
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 9, halign: 'center' },
+      1: { cellWidth: 38, fontStyle: 'bold' },
+      2: { cellWidth: 18, halign: 'center' },
+      3: { cellWidth: 16, halign: 'center' },
+      4: { cellWidth: 31 },
+      5: { cellWidth: 40 },
+      6: { cellWidth: 'auto', textColor: [185, 28, 28] },
+    },
+  });
+
+  y = getLastAutoTableY(doc, y + 20) + 10;
+
+  if (y + 34 > pageH - 14) {
+    doc.addPage();
+    y = 20;
+  }
+
+  // Signature block
+  const kota = pengaturan.kota_surat || 'Brebes';
+  const kepalaNama = pengaturan.kepala_madrasah || 'H. Ahmad Fauzi, S.Pd.I';
+  const kepalaNip = pengaturan.nip_kepala_madrasah || '';
+  const leftSigX = marginX + contentW * 0.24;
+  const rightSigX = marginX + contentW * 0.76;
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Mengetahui,', leftSigX, y, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text('Kepala Madrasah', leftSigX, y + 4.2, { align: 'center' });
+
+  if (ttdKepala) {
+    const fit = fitInBox(ttdKepala.width, ttdKepala.height, 34, 13);
+    doc.addImage(ttdKepala.dataUrl, 'PNG', leftSigX - fit.w / 2, y + 6 + (13 - fit.h) / 2, fit.w, fit.h);
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${kota}, ${formatTanggalIndonesia(getLocalIsoToday())}`, rightSigX, y, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text('Guru Tahfidz / Admin', rightSigX, y + 4.2, { align: 'center' });
+
+  const nameY = y + 23;
+  doc.text(kepalaNama, leftSigX, nameY, { align: 'center' });
+  const kW = Math.max(doc.getTextWidth(kepalaNama), 36);
+  doc.setLineWidth(0.25);
+  doc.line(leftSigX - kW / 2, nameY + 0.8, leftSigX + kW / 2, nameY + 0.8);
+  if (kepalaNip) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`NIP. ${kepalaNip}`, leftSigX, nameY + 4.2, { align: 'center' });
+  }
+
+  const signer = namaPenandatangan || '( .................................... )';
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(signer, rightSigX, nameY, { align: 'center' });
+  if (namaPenandatangan) {
+    const sW = Math.max(doc.getTextWidth(signer), 36);
+    doc.line(rightSigX - sW / 2, nameY + 0.8, rightSigX + sW / 2, nameY + 0.8);
+  }
+
+  addPageFooters(
+    doc,
+    `SIKHA MI ${pengaturan.nama_instansi || 'MI Syuriyah Pebatan'} — Laporan Belum Mengirim (${rentangLabel})`
+  );
+
+  const safeName =
+    options.fileName ||
+    `Laporan_Belum_Kirim_${safeFilePart(judulPeriode)}_${safeFilePart(filterKelasLabel)}_${safeFilePart(rentangLabel)}.pdf`;
+  doc.save(safeName);
+}
+

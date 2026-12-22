@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Trash2, Check } from 'lucide-react';
+import { Trash2, Check, ClipboardList, MessageCircle, UserX, RefreshCw } from 'lucide-react';
 import { deletePrivateAudioFile, formatAppError } from '../lib/api';
 import {
   clearAudioFromLaporanRumah,
@@ -7,29 +7,61 @@ import {
   fetchLaporanRumahList,
   fetchTargetHafalanList,
   formatRentangHafalan,
+  syncLaporanRumahWithSiswa,
   updateLaporanStatusAktivitas,
 } from '../lib/firestoreService';
 import type {
   AuthUser,
-  HafalanCategory,
   LaporanRumahItem,
   TargetHafalanItem,
 } from '../types';
 import { PrivateAudioPlayer } from './AudioRecorder';
 import { StudentPortalLinkCard } from './StudentPortalLinkCard';
 import { MurojaahSiswaConfigCard } from './MurojaahSiswaConfigCard';
+import { LaporanWaliWaCard } from './LaporanWaliWaCard';
+import { LaporanBelumKirimCard } from './LaporanBelumKirimCard';
 
 interface HafalanRumahViewProps {
   user: AuthUser;
+  pengaturan?: Record<string, string>;
 }
 
-export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
+type RumahSubTab = 'riwayat' | 'wa' | 'belum';
+
+export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user, pengaturan = {} }) => {
+  const [subTab, setSubTab] = useState<RumahSubTab>('riwayat');
   const [laporans, setLaporans] = useState<LaporanRumahItem[]>([]);
   const [targets, setTargets] = useState<TargetHafalanItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncVersion, setSyncVersion] = useState(0);
   const [filterJenis, setFilterJenis] = useState<'ALL' | 'Hafalan Baru' | 'Murojaah'>('ALL');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  const handleSyncData = async () => {
+    setSyncing(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await syncLaporanRumahWithSiswa(user);
+      await loadData();
+      setSyncVersion((v) => v + 1);
+      const linkedInfo =
+        res.linkedCount > 0
+          ? `, ${res.linkedCount} laporan QR berhasil ditautkan ke data siswa resmi`
+          : '';
+      const latestInfo = res.latestTanggal ? ` (laporan terbaru: ${res.latestTanggal})` : '';
+      const failInfo = res.failedCount > 0 ? ` · ${res.failedCount} gagal diperbarui` : '';
+      setNotice(
+        `Sinkronisasi selesai: ${res.totalSiswa} siswa, ${res.totalKelas} kelas, ${res.totalLaporan} laporan${linkedInfo}${latestInfo}${failInfo}.`
+      );
+    } catch (err) {
+      setError(formatAppError(err, 'Gagal menyinkronkan data.'));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -96,20 +128,100 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
     (l) => filterJenis === 'ALL' || l.jenis_kegiatan === filterJenis
   );
 
+  const isStaff = user.role === 'ADMIN' || user.role === 'GURU';
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 print:hidden">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Kontrol Hafalan Rumah &amp; Murojaah</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Pantau laporan kegiatan hafalan baru atau murojaah siswa dari rumah beserta rekaman suara privat.
+            Pantau laporan kegiatan hafalan baru atau murojaah siswa dari rumah, kirim laporan WA wali murid, serta cetak rekap siswa yang belum mengirim.
           </p>
         </div>
+        {isStaff && (
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncData}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-700 bg-white px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-60 cursor-pointer shrink-0 shadow-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'Menyinkronkan...' : 'Sinkronkan Data'}
+          </button>
+        )}
       </div>
 
-      {(user.role === 'ADMIN' || user.role === 'GURU') && <StudentPortalLinkCard user={user} />}
+      {isStaff && (
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-fit border border-slate-200 print:hidden">
+          {(
+            [
+              { id: 'riwayat', label: 'Riwayat & Pengaturan Link', icon: ClipboardList },
+              { id: 'wa', label: 'Kirim Laporan WA Wali', icon: MessageCircle },
+              { id: 'belum', label: 'Belum Mengirim (PDF / Word)', icon: UserX },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      <MurojaahSiswaConfigCard user={user} />
+      {isStaff && error && (subTab === 'wa' || subTab === 'belum') && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 print:hidden">
+          {error}
+        </div>
+      )}
+      {isStaff && notice && (subTab === 'wa' || subTab === 'belum') && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800 print:hidden">
+          {notice}
+        </div>
+      )}
+
+      {isStaff && subTab === 'wa' ? (
+        <LaporanWaliWaCard
+          user={user}
+          laporans={laporans}
+          pengaturan={pengaturan}
+          refreshKey={syncVersion}
+        />
+      ) : isStaff && subTab === 'belum' ? (
+        <LaporanBelumKirimCard
+          user={user}
+          laporans={laporans}
+          pengaturan={pengaturan}
+          refreshKey={syncVersion}
+        />
+      ) : (
+        <>
+          {isStaff && (
+            <StudentPortalLinkCard
+              user={user}
+              refreshKey={syncVersion}
+              onConfigChanged={() => setSyncVersion((v) => v + 1)}
+            />
+          )}
+
+          <MurojaahSiswaConfigCard
+            user={user}
+            refreshKey={syncVersion}
+            onConfigChanged={() => setSyncVersion((v) => v + 1)}
+          />
 
       {/* Active Tasks Summary */}
       {targets.filter((t) => t.status === 'Berjalan').length > 0 && (
@@ -284,6 +396,8 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };
