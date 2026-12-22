@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS public.siswa (
   nama_wali TEXT NOT NULL DEFAULT '',
   no_hp_wali TEXT NOT NULL DEFAULT '',
   aktif BOOLEAN NOT NULL DEFAULT true,
+  murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  murojaah_catatan TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -305,5 +307,11 @@ DROP POLICY IF EXISTS "audio_rekaman_public_delete" ON storage.objects;
 CREATE POLICY "audio_rekaman_public_delete"
   ON storage.objects FOR DELETE
   USING (bucket_id = 'audio-rekaman');
+
+-- Migrasi aman jika tabel siswa sudah dibuat sebelumnya:
+ALTER TABLE public.siswa
+  ADD COLUMN IF NOT EXISTS murojaah_master_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.siswa
+  ADD COLUMN IF NOT EXISTS murojaah_catatan TEXT NOT NULL DEFAULT '';
 
 -- Selesai! Seluruh tabel SIKHA MI, RLS policy, dan bucket audio-rekaman siap dipakai.

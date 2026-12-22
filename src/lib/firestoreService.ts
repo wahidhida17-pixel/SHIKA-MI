@@ -1200,6 +1200,8 @@ function mapSiswaRow(d: Record<string, unknown>): SiswaItem {
     nama_wali: String(d.nama_wali ?? ''),
     no_hp_wali: String(d.no_hp_wali ?? ''),
     aktif: Boolean(d.aktif),
+    murojaah_master_ids: toStringArray(d.murojaah_master_ids),
+    murojaah_catatan: typeof d.murojaah_catatan === 'string' ? d.murojaah_catatan : '',
   };
 }
 
@@ -1361,6 +1363,48 @@ export async function saveSiswa(
 export async function deleteSiswa(id: string, actor: AuthUser): Promise<void> {
   await sbDelete('siswa', `id=eq.${encodeURIComponent(id)}`);
   await writeActivityLog({ user: actor, aksi: 'HAPUS_SISWA', entitas: 'siswa', entitasId: id });
+}
+
+export async function saveSiswaMurojaahConfig(
+  siswaId: string,
+  namaSiswa: string,
+  payload: { masterIds: string[]; catatan: string },
+  actor: AuthUser
+): Promise<{ murojaah_master_ids: string[]; murojaah_catatan: string }> {
+  const cleanIds = Array.from(
+    new Set(payload.masterIds.map((id) => clip(id, 128)).filter(Boolean))
+  ).slice(0, 100);
+  const cleanCatatan = clip(payload.catatan, 300);
+
+  await sbUpdate('siswa', `id=eq.${encodeURIComponent(siswaId)}`, {
+    murojaah_master_ids: cleanIds,
+    murojaah_catatan: cleanCatatan,
+    updated_at: nowIso(),
+  });
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('sikha_portal_siswa_')) keysToRemove.push(k);
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+  await writeActivityLog({
+    user: actor,
+    aksi: 'ATUR_SURAT_MUROJAAH_SISWA',
+    entitas: 'siswa',
+    entitasId: siswaId,
+    detail:
+      cleanIds.length > 0
+        ? `Siswa ${namaSiswa}: membatasi ${cleanIds.length} surat/materi murojaah khusus`
+        : `Siswa ${namaSiswa}: mengikuti pengaturan surat murojaah kelas / semua surat`,
+  });
+  return {
+    murojaah_master_ids: cleanIds,
+    murojaah_catatan: cleanCatatan,
+  };
 }
 
 export function matchKelasByName(namaKelasInput: string, kelases: KelasItem[]): KelasItem | null {

@@ -90,7 +90,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
 
   const loadKelasSiswaCached = async (kelasId: string): Promise<SiswaItem[]> => {
     const cacheKey = `sikha_portal_siswa_${kelasId}`;
-    const cached = readPortalCache<SiswaItem[]>(cacheKey);
+    const cached = readPortalCache<SiswaItem[]>(cacheKey, PORTAL_KELAS_CACHE_TTL_MS);
     if (cached && cached.length > 0) return cached;
     const fresh = await fetchSiswaByKelasForPortal(kelasId);
     writePortalCache(cacheKey, fresh);
@@ -175,7 +175,22 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   }, [initialKelasId]);
 
   const selectedKelasObj = kelases.find((k) => k.id === kelasIdInput);
-  const assignedMasterIds = selectedKelasObj?.murojaah_master_ids || [];
+  const filteredSiswas = siswas.filter(
+    (s) => s.kelas_id === kelasIdInput || s.nama_kelas === selectedKelasObj?.nama_kelas
+  );
+  const selectedSiswaObj = namaSiswaInput.trim()
+    ? filteredSiswas.find(
+        (s) => s.nama.trim().toLowerCase() === namaSiswaInput.trim().toLowerCase()
+      )
+    : undefined;
+  const studentAssignedIds = selectedSiswaObj?.murojaah_master_ids || [];
+  const classAssignedIds = selectedKelasObj?.murojaah_master_ids || [];
+  const isUsingStudentConfig = studentAssignedIds.length > 0;
+  const assignedMasterIds = isUsingStudentConfig ? studentAssignedIds : classAssignedIds;
+  const activeCatatan = isUsingStudentConfig
+    ? selectedSiswaObj?.murojaah_catatan || selectedKelasObj?.murojaah_catatan || ''
+    : selectedSiswaObj?.murojaah_catatan || selectedKelasObj?.murojaah_catatan || '';
+
   const availableMasters =
     assignedMasterIds.length > 0
       ? masters.filter((m) => assignedMasterIds.includes(m.id))
@@ -184,11 +199,8 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
   const hasQuranCategory = effectiveMasters.some((m) => m.kategori === "Hafalan Al-Qur'an");
   const hasFashohatiCategory = effectiveMasters.some((m) => m.kategori === 'Fashohati / Jilid Dasar');
   const filteredMasters = effectiveMasters.filter((m) => m.kategori === selectedCategory);
-  const filteredSiswas = siswas.filter(
-    (s) => s.kelas_id === kelasIdInput || s.nama_kelas === selectedKelasObj?.nama_kelas
-  );
 
-  // Keep selected category and masterId synchronized with the class's configured surahs
+  // Keep selected category and masterId synchronized with the active student/class surahs
   useEffect(() => {
     if (effectiveMasters.length === 0) return;
     const activeInCat = effectiveMasters.filter((m) => m.kategori === selectedCategory);
@@ -206,7 +218,7 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
       setAyatAwal('1');
       setAyatAkhir(String(first.jumlah_ayat));
     }
-  }, [kelasIdInput, effectiveMasters.length, assignedMasterIds.join(','), selectedCategory]);
+  }, [kelasIdInput, selectedSiswaObj?.id, effectiveMasters.length, assignedMasterIds.join(','), selectedCategory]);
 
   const handleCategoryChange = (cat: HafalanCategory) => {
     setSelectedCategory(cat);
@@ -615,11 +627,13 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
               </div>
 
               <div className="space-y-4">
-                {(assignedMasterIds.length > 0 || selectedKelasObj?.murojaah_catatan) && (
+                {(assignedMasterIds.length > 0 || activeCatatan) && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-amber-950">
-                        Materi Setoran Kelas {selectedKelasObj?.nama_kelas}
+                        {isUsingStudentConfig && selectedSiswaObj
+                          ? `Tugas Murojaah Khusus — ${selectedSiswaObj.nama}`
+                          : `Materi Setoran Kelas ${selectedKelasObj?.nama_kelas}`}
                       </span>
                       {assignedMasterIds.length > 0 && (
                         <span className="rounded-md bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-950">
@@ -627,9 +641,9 @@ export const MurojaahSiswaPortal: React.FC<MurojaahSiswaPortalProps> = ({
                         </span>
                       )}
                     </div>
-                    {selectedKelasObj?.murojaah_catatan && (
+                    {activeCatatan && (
                       <p className="text-xs text-amber-900 leading-relaxed">
-                        {selectedKelasObj.murojaah_catatan}
+                        {activeCatatan}
                       </p>
                     )}
                   </div>

@@ -17,6 +17,7 @@ import type {
 } from '../types';
 import { PrivateAudioPlayer } from './AudioRecorder';
 import { StudentPortalLinkCard } from './StudentPortalLinkCard';
+import { MurojaahSiswaConfigCard } from './MurojaahSiswaConfigCard';
 
 interface HafalanRumahViewProps {
   user: AuthUser;
@@ -107,6 +108,8 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user }) => {
       </div>
 
       {(user.role === 'ADMIN' || user.role === 'GURU') && <StudentPortalLinkCard user={user} />}
+
+      <MurojaahSiswaConfigCard user={user} />
 
       {/* Active Tasks Summary */}
       {targets.filter((t) => t.status === 'Berjalan').length > 0 && (

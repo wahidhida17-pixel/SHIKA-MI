@@ -85,6 +85,8 @@ export interface SiswaItem {
   nama_kelas?: string | null;
   tingkat?: number | null;
   nama_guru_tahfidz?: string | null;
+  murojaah_master_ids?: string[];
+  murojaah_catatan?: string;
 }
 
 export interface MasterHafalanItem {
