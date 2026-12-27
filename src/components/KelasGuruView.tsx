@@ -17,6 +17,7 @@ import {
   getClassUniqueCode,
 } from '../lib/qrUtils';
 import type { AuthUser, KelasItem, MasterHafalanItem, SiswaItem } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface KelasGuruViewProps {
   user: AuthUser;
@@ -34,6 +35,7 @@ export const KelasGuruView: React.FC<KelasGuruViewProps> = ({ user }) => {
   const [downloadingQrId, setDownloadingQrId] = useState<string | null>(null);
   const [showAddStudent, setShowAddStudent] = useState(false);
   const [showMateriModal, setShowMateriModal] = useState(false);
+  useHistoryOverlay(showAddStudent, () => setShowAddStudent(false), 'kelas-add-student-modal');
 
   // New student form
   const [newNama, setNewNama] = useState('');

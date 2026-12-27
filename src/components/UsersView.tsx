@@ -18,6 +18,7 @@ import type {
   UserInviteItem,
   UserRole,
 } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface UsersViewProps {
   actor: AuthUser;
@@ -36,6 +37,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ actor }) => {
 
   // Create Invite / Edit User modal
   const [showForm, setShowForm] = useState(false);
+  useHistoryOverlay(showForm, () => setShowForm(false), 'users-form-modal');
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [email, setEmail] = useState('');
   const [namaLengkap, setNamaLengkap] = useState('');

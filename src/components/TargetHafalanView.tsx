@@ -23,6 +23,7 @@ import type {
   SiswaItem,
   TargetHafalanItem,
 } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 const TARGET_CATEGORIES: Array<{
   value: HafalanCategory;
@@ -55,6 +56,7 @@ export const TargetHafalanView: React.FC<TargetHafalanViewProps> = ({ user }) =>
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showForm, setShowForm] = useState(false);
+  useHistoryOverlay(showForm, () => setShowForm(false), 'target-form-modal');
   const [listFilter, setListFilter] = useState<'ALL' | HafalanCategory>('ALL');
   const [kelasFilter, setKelasFilter] = useState<string>('ALL');
 

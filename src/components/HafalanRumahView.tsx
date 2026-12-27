@@ -20,6 +20,7 @@ import { StudentPortalLinkCard } from './StudentPortalLinkCard';
 import { MurojaahSiswaConfigCard } from './MurojaahSiswaConfigCard';
 import { LaporanWaliWaCard } from './LaporanWaliWaCard';
 import { LaporanBelumKirimCard } from './LaporanBelumKirimCard';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface HafalanRumahViewProps {
   user: AuthUser;
@@ -38,6 +39,8 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user, pengat
   const [filterJenis, setFilterJenis] = useState<'ALL' | 'Hafalan Baru' | 'Murojaah'>('ALL');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useHistoryOverlay(subTab !== 'riwayat', () => setSubTab('riwayat'), 'rumah-subtab');
 
   const handleSyncData = async () => {
     setSyncing(true);

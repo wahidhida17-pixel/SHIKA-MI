@@ -27,6 +27,7 @@ import type {
   MasterHafalanItem,
   SiswaItem,
 } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 type SubTab = 'siswa' | 'guru' | 'kelas' | 'hafalan';
 
@@ -55,6 +56,10 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({ user }) => {
   const [modalType, setModalType] = useState<SubTab | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showBulkModal, setShowBulkModal] = useState(false);
+
+  useHistoryOverlay(subTab !== 'siswa', () => setSubTab('siswa'), 'master-subtab');
+  useHistoryOverlay(Boolean(modalType), () => setModalType(null), 'master-universal-modal');
+  useHistoryOverlay(showBulkModal, () => setShowBulkModal(false), 'master-bulk-modal');
   const [bulkText, setBulkText] = useState(
     'Nama Siswa, NISN, NIS, Kelas, L/P, Nama Wali, No HP Wali\nAhmad Zaki, 12345, 101, 1A, L, Budi Santoso, 08123456789\nAisyah Putri, 12346, 102, 1A, P, Siti Aminah, 08198765432'
   );

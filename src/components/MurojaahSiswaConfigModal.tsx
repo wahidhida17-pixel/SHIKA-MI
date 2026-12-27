@@ -7,6 +7,7 @@ import {
   saveSiswaMurojaahConfig,
 } from '../lib/firestoreService';
 import type { AuthUser, HafalanCategory, KelasItem, MasterHafalanItem, SiswaItem } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface MurojaahSiswaConfigModalProps {
   siswa: SiswaItem;
@@ -36,6 +37,7 @@ export const MurojaahSiswaConfigModal: React.FC<MurojaahSiswaConfigModalProps> =
   onSaved,
 }) => {
   const [masters, setMasters] = useState<MasterHafalanItem[]>(externalMasters || []);
+  useHistoryOverlay(true, onClose, 'murojaah-siswa-config-modal');
   const [loading, setLoading] = useState(!externalMasters || externalMasters.length === 0);
   const toOverride = (val?: boolean | null): BaruOverride =>
     val === true ? 'allow' : val === false ? 'deny' : 'inherit';

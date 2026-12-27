@@ -7,6 +7,7 @@ import {
   saveKelasMurojaahConfig,
 } from '../lib/firestoreService';
 import type { AuthUser, HafalanCategory, KelasItem, MasterHafalanItem } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface MurojaahMateriConfigModalProps {
   kelas: KelasItem;
@@ -33,6 +34,7 @@ export const MurojaahMateriConfigModal: React.FC<MurojaahMateriConfigModalProps>
   onSaved,
 }) => {
   const [masters, setMasters] = useState<MasterHafalanItem[]>(externalMasters || []);
+  useHistoryOverlay(true, onClose, 'murojaah-materi-config-modal');
   const [loading, setLoading] = useState(!externalMasters || externalMasters.length === 0);
   const [configSection, setConfigSection] = useState<ConfigSection>('murojaah');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(

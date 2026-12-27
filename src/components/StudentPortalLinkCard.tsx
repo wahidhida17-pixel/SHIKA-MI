@@ -12,6 +12,7 @@ import {
   getClassUniqueCode,
 } from '../lib/qrUtils';
 import type { AuthStatus, AuthUser, KelasItem, MasterHafalanItem } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface StudentPortalLinkCardProps {
   user?: AuthUser;
@@ -28,6 +29,7 @@ export const StudentPortalLinkCard: React.FC<StudentPortalLinkCardProps> = ({
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
+  useHistoryOverlay(showPreviewModal, () => setShowPreviewModal(false), 'portal-preview-modal');
   const [kelases, setKelases] = useState<KelasItem[]>([]);
   const [masters, setMasters] = useState<MasterHafalanItem[]>([]);
   const [selectedKelasId, setSelectedKelasId] = useState<string>('');

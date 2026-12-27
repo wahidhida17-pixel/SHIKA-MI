@@ -22,6 +22,7 @@ import {
 import type { AuthUser, MurojaahNotificationItem, NavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppLogo } from './AppLogo';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface LayoutProps {
   user: AuthUser;
@@ -82,6 +83,9 @@ export const Layout: React.FC<LayoutProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useHistoryOverlay(mobileMenuOpen, () => setMobileMenuOpen(false), 'mobile-sidebar');
+  useHistoryOverlay(notifOpen, () => setNotifOpen(false), 'notif-popover');
 
   useEffect(() => {
     if (!notifOpen) return;

@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  useHistoryOverlay(showIOSGuide, () => setShowIOSGuide(false), 'pwa-ios-guide');
 
   if (isInstalled) {
     return null;

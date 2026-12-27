@@ -9,6 +9,11 @@ import {
   subscribeMurojaahNotifications,
   syncUserProfileOnAuth,
 } from './lib/firestoreService';
+import {
+  initHistoryNavigation,
+  pushTabHistory,
+  resetHistoryToTab,
+} from './lib/historyManager';
 import type { AuthStatus, AuthUser, MurojaahNotificationItem, NavTab } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { Layout } from './components/Layout';
@@ -53,6 +58,17 @@ export default function App() {
   const [notifications, setNotifications] = useState<MurojaahNotificationItem[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => new Set());
   const [liveToast, setLiveToast] = useState<MurojaahNotificationItem | null>(null);
+
+  const navigateToTab = (tab: NavTab) => {
+    setActiveTab(tab);
+    pushTabHistory(tab);
+  };
+
+  useEffect(() => {
+    return initHistoryNavigation('dashboard', (restoredTab) => {
+      setActiveTab(restoredTab);
+    });
+  }, []);
 
   useEffect(() => {
     if (import.meta.env.PROD) {
@@ -108,6 +124,7 @@ export default function App() {
             loginImageUrl: cfg.login_image_url || '',
           });
           setActiveTab('dashboard');
+          resetHistoryToTab('dashboard');
           setBootError('');
         }
       } catch (err) {
@@ -189,6 +206,7 @@ export default function App() {
     } finally {
       setUser(null);
       setActiveTab('dashboard');
+      resetHistoryToTab('dashboard');
       fetchPublicAuthStatus()
         .then(setAuthStatus)
         .catch(() => {});
@@ -312,7 +330,7 @@ export default function App() {
         namaInstansi={pengaturan.nama_instansi || authStatus.namaInstansi}
         logoUrl={pengaturan.logo_url || authStatus.logoUrl}
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={navigateToTab}
         onLogout={handleLogout}
         notifications={notifications}
         readNotificationIds={readNotifIds}
@@ -321,11 +339,11 @@ export default function App() {
         }
         onSelectNotification={(item) => {
           markNotificationsRead([item.id]);
-          setActiveTab('evaluasi');
+          navigateToTab('evaluasi');
         }}
       >
         {activeTab === 'dashboard' && (
-          <DashboardView user={user} pengaturan={pengaturan} onNavigate={setActiveTab} />
+          <DashboardView user={user} pengaturan={pengaturan} onNavigate={navigateToTab} />
         )}
         {activeTab === 'kelas-guru' && user.role === 'ADMIN' && (
           <KelasGuruView user={user} />
@@ -388,7 +406,7 @@ export default function App() {
                 onClick={() => {
                   markNotificationsRead([liveToast.id]);
                   setLiveToast(null);
-                  setActiveTab('evaluasi');
+                  navigateToTab('evaluasi');
                 }}
                 className="rounded-lg bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 cursor-pointer"
               >

@@ -24,6 +24,7 @@ import type {
   SetoranSekolahItem,
   TargetHafalanItem,
 } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface MonitoringViewProps {
   user: AuthUser;
@@ -37,6 +38,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({ user, pengaturan
   const [error, setError] = useState('');
 
   const [passbookStudent, setPassbookStudent] = useState<MonitoringSummary['perSiswa'][0] | null>(null);
+  useHistoryOverlay(Boolean(passbookStudent), () => setPassbookStudent(null), 'passbook-modal');
   const [passbookNis, setPassbookNis] = useState('');
   const [passbookSetoran, setPassbookSetoran] = useState<SetoranSekolahItem[]>([]);
   const [passbookRumah, setPassbookRumah] = useState<LaporanRumahItem[]>([]);

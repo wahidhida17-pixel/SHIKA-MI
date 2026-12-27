@@ -22,6 +22,7 @@ import type {
   SetoranSekolahItem,
   SiswaItem,
 } from '../types';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface SetoranSekolahViewProps {
   user: AuthUser;
@@ -43,6 +44,7 @@ export const SetoranSekolahView: React.FC<SetoranSekolahViewProps> = ({ user }) 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showForm, setShowForm] = useState(false);
+  useHistoryOverlay(showForm, () => setShowForm(false), 'setoran-form-modal');
 
   const [selectedKelasId, setSelectedKelasId] = useState('');
   const [siswaId, setSiswaId] = useState('');

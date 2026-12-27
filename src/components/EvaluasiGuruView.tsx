@@ -10,6 +10,7 @@ import {
 } from '../lib/firestoreService';
 import type { AuthUser, LaporanRumahItem, StatusEvaluasi } from '../types';
 import { PrivateAudioPlayer } from './AudioRecorder';
+import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface EvaluasiGuruViewProps {
   user: AuthUser;
@@ -23,6 +24,7 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
   const [notice, setNotice] = useState('');
 
   const [selectedItem, setSelectedItem] = useState<LaporanRumahItem | null>(null);
+  useHistoryOverlay(Boolean(selectedItem), () => setSelectedItem(null), 'evaluasi-detail-modal');
   const [statusEvaluasi, setStatusEvaluasi] = useState<StatusEvaluasi>('Sudah dievaluasi');
   const [nilaiEvaluasi, setNilaiEvaluasi] = useState('90');
   const [catatanGuru, setCatatanGuru] = useState('');
