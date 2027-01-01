@@ -20,6 +20,7 @@ import { StudentPortalLinkCard } from './StudentPortalLinkCard';
 import { MurojaahSiswaConfigCard } from './MurojaahSiswaConfigCard';
 import { LaporanWaliWaCard } from './LaporanWaliWaCard';
 import { LaporanBelumKirimCard } from './LaporanBelumKirimCard';
+import { DownloadAudioKelasCard } from './DownloadAudioKelasCard';
 import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface HafalanRumahViewProps {
@@ -260,6 +261,8 @@ export const HafalanRumahView: React.FC<HafalanRumahViewProps> = ({ user, pengat
           {notice}
         </div>
       )}
+
+      {isStaff && <DownloadAudioKelasCard laporans={laporans} />}
 
       {/* Segmented Activity Filter */}
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">

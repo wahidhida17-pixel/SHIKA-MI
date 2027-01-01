@@ -10,6 +10,7 @@ import {
 } from '../lib/firestoreService';
 import type { AuthUser, LaporanRumahItem, StatusEvaluasi } from '../types';
 import { PrivateAudioPlayer } from './AudioRecorder';
+import { DownloadAudioKelasCard } from './DownloadAudioKelasCard';
 import { useHistoryOverlay } from '../hooks/useHistoryOverlay';
 
 interface EvaluasiGuruViewProps {
@@ -144,6 +145,8 @@ export const EvaluasiGuruView: React.FC<EvaluasiGuruViewProps> = ({ user }) => {
           {notice}
         </div>
       )}
+
+      <DownloadAudioKelasCard laporans={items} />
 
       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
         {(['Belum dievaluasi', 'Perlu pengulangan', 'Sudah dievaluasi', 'ALL'] as const).map((st) => (
